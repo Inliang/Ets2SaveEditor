@@ -27,6 +27,17 @@ namespace Ets2SaveEditor.Core.Sii.Model
 
         /// <summary>Serializes this value back to its SII text representation.</summary>
         public abstract string ToSiiString();
+
+        /// <summary>
+        /// Creates an independent copy of this value.
+        /// <para>
+        /// Composite values (arrays and vectors) must clone their nested
+        /// collections so that duplicating a unit can never make two units
+        /// share mutable state.
+        /// </para>
+        /// </summary>
+        /// <returns>A deep copy of this value.</returns>
+        public abstract SiiValue Clone();
     }
 
     /// <summary>64-bit integer value.</summary>
@@ -39,6 +50,8 @@ namespace Ets2SaveEditor.Core.Sii.Model
         public override SiiValueKind Kind => SiiValueKind.Int;
 
         public override string ToSiiString() => Value.ToString(CultureInfo.InvariantCulture);
+
+        public override SiiValue Clone() => new IntValue(Value);
     }
 
     /// <summary>Floating point value.</summary>
@@ -77,6 +90,8 @@ namespace Ets2SaveEditor.Core.Sii.Model
             uint bits = BitConverter.ToUInt32(BitConverter.GetBytes(single), 0);
             return "&" + bits.ToString("x8", CultureInfo.InvariantCulture);
         }
+
+        public override SiiValue Clone() => new FloatValue(Value, IsHex);
     }
 
     /// <summary>Quoted string value.</summary>
@@ -93,6 +108,8 @@ namespace Ets2SaveEditor.Core.Sii.Model
             string escaped = Value.Replace("\\", "\\\\").Replace("\"", "\\\"");
             return "\"" + escaped + "\"";
         }
+
+        public override SiiValue Clone() => new StringValue(Value);
     }
 
     /// <summary>Boolean value.</summary>
@@ -105,6 +122,8 @@ namespace Ets2SaveEditor.Core.Sii.Model
         public override SiiValueKind Kind => SiiValueKind.Bool;
 
         public override string ToSiiString() => Value ? "true" : "false";
+
+        public override SiiValue Clone() => new BoolValue(Value);
     }
 
     /// <summary>
@@ -191,6 +210,23 @@ namespace Ets2SaveEditor.Core.Sii.Model
             return sb.ToString();
         }
 
+        public override SiiValue Clone()
+        {
+            var copy = new VectorValue
+            {
+                FirstSeparator = FirstSeparator,
+                RawText = RawText,
+                Rotation = Rotation != null ? (VectorValue)Rotation.Clone() : null
+            };
+
+            foreach (var component in Components)
+            {
+                copy.Components.Add(component != null ? component.Clone() : null);
+            }
+
+            return copy;
+        }
+
         private double GetNumber(int index)
         {
             if (index < 0 || index >= Components.Count) return 0;
@@ -213,6 +249,8 @@ namespace Ets2SaveEditor.Core.Sii.Model
         public override SiiValueKind Kind => SiiValueKind.Reference;
 
         public override string ToSiiString() => TargetId;
+
+        public override SiiValue Clone() => new ReferenceValue(TargetId);
     }
 
     /// <summary>Array of values (syntactic sugar for repeated attributes).</summary>
@@ -226,5 +264,15 @@ namespace Ets2SaveEditor.Core.Sii.Model
 
         /// <summary>Array serialization is handled by the serializer; not emitted directly.</summary>
         public override string ToSiiString() => string.Empty;
+
+        public override SiiValue Clone()
+        {
+            var copy = new ArrayValue(new List<SiiValue>());
+            foreach (var item in Items)
+            {
+                copy.Items.Add(item != null ? item.Clone() : null);
+            }
+            return copy;
+        }
     }
 }

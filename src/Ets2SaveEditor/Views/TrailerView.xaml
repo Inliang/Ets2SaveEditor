@@ -13,6 +13,15 @@
                     <TextBlock VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
                                Text="也可以在表格右侧「操作」列里只修理某一辆。"/>
                 </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <TextBlock Text="复制到车库：" VerticalAlignment="Center" Margin="0,0,6,0"
+                               Foreground="{StaticResource MutedBrush}"/>
+                    <ComboBox Width="180" ItemsSource="{Binding TargetGarages}"
+                              SelectedItem="{Binding SelectedTargetGarage}"
+                              DisplayMemberPath="CityName" ToolTip="复制到车库"/>
+                    <TextBlock VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
+                               Foreground="{StaticResource MutedBrush}" Text="{Binding CopyMessage}"/>
+                </StackPanel>
                 <TextBlock Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
                            Text="说明：型号取自存档里 trailer_def 单元的 source_name（游戏的资源路径），已转成可读名称。"/>
             </StackPanel>
@@ -29,12 +38,17 @@
                 <DataGridTextColumn Header="轮胎不可修复" Binding="{Binding WheelWearUnfixable, StringFormat=P0}" IsReadOnly="True" Width="120"/>
                 <DataGridTextColumn Header="货物损伤" Binding="{Binding CargoDamage, StringFormat=P0}" IsReadOnly="True" Width="90"/>
                 <DataGridTextColumn Header="货物重量(kg)" Binding="{Binding CargoMass, StringFormat=F0}" IsReadOnly="True" Width="120"/>
-                <DataGridTemplateColumn Header="操作" Width="90">
+                <DataGridTemplateColumn Header="操作" Width="140">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <Button Content="修理" Padding="8,3"
-                                    Command="{Binding DataContext.RepairOneCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
-                                    CommandParameter="{Binding}"/>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="修理" Padding="8,3" Margin="0,0,4,0"
+                                        Command="{Binding DataContext.RepairOneCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                        CommandParameter="{Binding}"/>
+                                <Button Content="复制到车库" Padding="8,3"
+                                        Command="{Binding DataContext.CopyOneCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                        CommandParameter="{Binding}"/>
+                            </StackPanel>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>

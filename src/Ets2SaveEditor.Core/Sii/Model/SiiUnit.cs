@@ -35,6 +35,46 @@ namespace Ets2SaveEditor.Core.Sii.Model
             Id = id ?? string.Empty;
         }
 
+        /// <summary>
+        /// Creates an independent copy of this unit, including every attribute
+        /// value and every raw line.
+        /// <para>
+        /// The clone keeps the same id by design; callers that add it to a
+        /// document must assign a fresh id first. Composite values are cloned
+        /// recursively so no mutable collection is shared with the source.
+        /// </para>
+        /// </summary>
+        /// <returns>A deep copy of this unit.</returns>
+        public SiiUnit CloneUnit()
+        {
+            var copy = new SiiUnit(Type, Id);
+
+            foreach (var attribute in Attributes)
+            {
+                if (attribute == null)
+                {
+                    copy.Attributes.Add(null);
+                    continue;
+                }
+
+                copy.Attributes.Add(new SiiAttribute
+                {
+                    Name = attribute.Name,
+                    Value = attribute.Value != null ? attribute.Value.Clone() : null,
+                    IsArray = attribute.IsArray,
+                    Order = attribute.Order,
+                    RawText = attribute.RawText
+                });
+            }
+
+            foreach (var rawLine in RawLines)
+            {
+                copy.RawLines.Add(rawLine);
+            }
+
+            return copy;
+        }
+
         /// <summary>Returns the attribute with the given name, or null if not found.</summary>
         public SiiAttribute GetAttribute(string name)
         {

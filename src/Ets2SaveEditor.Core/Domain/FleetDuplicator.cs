@@ -1,0 +1,340 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using Ets2SaveEditor.Core.Common;
+using Ets2SaveEditor.Core.Domain.TypedUnits;
+using Ets2SaveEditor.Core.Sii.Model;
+
+namespace Ets2SaveEditor.Core.Domain
+{
+    /// <summary>
+    /// Copies a truck or trailer into another garage without touching drivers.
+    /// <para>
+    /// A copy is a new <c>vehicle</c>/<c>trailer</c> unit plus freshly cloned
+    /// accessory units. Definition references (such as
+    /// <c>trailer_definition</c>) are shared on purpose. The player's parallel
+    /// arrays and the target garage arrays are updated so the game can actually
+    /// see and load the new vehicle.
+    /// </para>
+    /// </summary>
+    public static class FleetDuplicator
+    {
+        private const string AccessoriesAttribute = "accessories";
+
+        /// <summary>
+        /// Copies one truck into <paramref name="target"/>. The original stays
+        /// where it is; the copy has a new id, new accessories and a new plate.
+        /// </summary>
+        /// <param name="doc">Document containing both units.</param>
+        /// <param name="source">Truck to copy.</param>
+        /// <param name="target">Garage that receives the copy.</param>
+        /// <returns>A typed wrapper around the new truck.</returns>
+        public static Vehicle DuplicateVehicle(SiiDocument doc, Vehicle source, Garage target)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+
+            var sourceUnit = RequireSourceUnit(doc, source.Unit, Constants.VehicleType);
+            var targetUnit = RequireTargetUnit(target);
+            int slot = FindFreeVehicleSlot(targetUnit);
+
+            // Fail before adding anything if the save cannot accept the copy.
+            var player = RequirePlayer(doc);
+            RequireParallelArrays(player, "trucks", "truck_profit_logs");
+
+            var clone = sourceUnit.CloneUnit();
+
+            CloneAccessories(doc, clone);
+            AssignUniqueLicensePlate(doc, clone);
+            string profitLogId = CreateProfitLog(doc);
+
+            // 主单元最后取 id：配件/日志已经加入索引，避免与它们撞号。
+            clone.Id = NamelessId.Next(doc);
+            doc.AddUnit(clone);
+
+            AppendReference(player, "trucks", clone.Id);
+            AppendReference(player, "truck_profit_logs", profitLogId);
+
+            var slots = targetUnit.GetArrayItems("vehicles");
+            slots[slot] = new ReferenceValue(clone.Id);
+            targetUnit.SetArrayItems("vehicles", slots);
+
+            doc.InvalidateIndex();
+            return new Vehicle(clone, doc);
+        }
+
+        /// <summary>
+        /// Copies one trailer into <paramref name="target"/>. The original stays
+        /// where it is; the copy has a new id, new accessories and a new plate.
+        /// The trailer definition is shared, not cloned.
+        /// </summary>
+        /// <param name="doc">Document containing both units.</param>
+        /// <param name="source">Trailer to copy.</param>
+        /// <param name="target">Garage that receives the copy.</param>
+        /// <returns>A typed wrapper around the new trailer.</returns>
+        public static Trailer DuplicateTrailer(SiiDocument doc, Trailer source, Garage target)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+
+            var sourceUnit = RequireSourceUnit(doc, source.Unit, Constants.TrailerType);
+            var targetUnit = RequireTargetUnit(target);
+            RequireArray(targetUnit, "trailers");
+
+            // The three player arrays are indexed in parallel; all must already
+            // have the same length and all grow by exactly one.
+            var player = RequirePlayer(doc);
+            RequireParallelArrays(player, "trailers", "trailer_utilization_logs", "trailer_defs");
+
+            var clone = sourceUnit.CloneUnit();
+
+            CloneAccessories(doc, clone);
+            AssignUniqueLicensePlate(doc, clone);
+            string utilizationLogId = CreateTrailerUtilizationLog(doc);
+
+            string definition = string.Empty;
+            var definitionAttribute = sourceUnit.GetAttribute("trailer_definition");
+            if (definitionAttribute != null)
+            {
+                definition = definitionAttribute.Value.AsReferenceId();
+            }
+
+            // 主单元最后取 id：配件/日志已经加入索引，避免与它们撞号。
+            clone.Id = NamelessId.Next(doc);
+            doc.AddUnit(clone);
+
+            AppendReference(player, "trailers", clone.Id);
+            AppendReference(player, "trailer_utilization_logs", utilizationLogId);
+            AppendReference(player, "trailer_defs", definition);
+
+            var parked = targetUnit.GetArrayItems("trailers");
+            parked.Add(new ReferenceValue(clone.Id));
+            targetUnit.SetArrayItems("trailers", parked);
+
+            doc.InvalidateIndex();
+            return new Trailer(clone, doc);
+        }
+
+        /// <summary>Validates that the source unit really belongs to this document.</summary>
+        private static SiiUnit RequireSourceUnit(SiiDocument doc, SiiUnit unit, string expectedType)
+        {
+            if (doc == null) throw new ArgumentNullException(nameof(doc));
+            if (unit == null) throw new ArgumentException("The source unit is missing.", nameof(unit));
+            if (unit.Type != expectedType)
+            {
+                throw new ArgumentException("Expected a " + expectedType + " unit, got " + unit.Type + ".", nameof(unit));
+            }
+            if (doc.GetUnitById(unit.Id) != unit)
+            {
+                throw new ArgumentException("The source unit does not belong to this document.", nameof(unit));
+            }
+            return unit;
+        }
+
+        /// <summary>Validates the garage wrapper and its underlying unit.</summary>
+        private static SiiUnit RequireTargetUnit(Garage target)
+        {
+            if (target == null) throw new ArgumentNullException(nameof(target));
+            if (target.Unit == null || target.Unit.Type != Constants.GarageType)
+            {
+                throw new ArgumentException("The target is not a garage unit.", nameof(target));
+            }
+            return target.Unit;
+        }
+
+        /// <summary>
+        /// Finds an empty parking slot. The game keeps five fixed slots; unused
+        /// ones hold the literal reference <c>null</c>.
+        /// </summary>
+        private static int FindFreeVehicleSlot(SiiUnit garage)
+        {
+            var slots = RequireArray(garage, "vehicles");
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (string.IsNullOrEmpty(slots[i].AsReferenceId())) return i;
+            }
+            throw new InvalidOperationException("The target garage has no free vehicle slot.");
+        }
+
+        /// <summary>Returns the items of an array that must already exist.</summary>
+        private static List<SiiValue> RequireArray(SiiUnit unit, string name)
+        {
+            if (unit == null || unit.GetAttribute(name) == null)
+            {
+                throw new InvalidOperationException("Required array is missing: " + name);
+            }
+            return unit.GetArrayItems(name);
+        }
+
+        /// <summary>Finds the player unit that owns the parallel fleet arrays.</summary>
+        private static SiiUnit RequirePlayer(SiiDocument doc)
+        {
+            var player = doc.GetFirstByType(Constants.PlayerType);
+            if (player == null)
+            {
+                throw new InvalidOperationException("The save has no player unit.");
+            }
+            return player;
+        }
+
+        /// <summary>Ensures the parallel arrays have the same length before appending.</summary>
+        private static void RequireParallelArrays(SiiUnit player, params string[] names)
+        {
+            if (player == null || names == null || names.Length == 0) return;
+
+            int expected = -1;
+            foreach (string name in names)
+            {
+                int count = RequireArray(player, name).Count;
+                if (expected < 0) expected = count;
+                else if (count != expected)
+                {
+                    throw new InvalidOperationException(
+                        "Player arrays are out of sync: " + name + " has " + count +
+                        " entries, expected " + expected + ".");
+                }
+            }
+        }
+
+        /// <summary>Appends one reference to an existing player array.</summary>
+        private static void AppendReference(SiiUnit player, string name, string id)
+        {
+            var items = RequireArray(player, name);
+            items.Add(new ReferenceValue(id));
+            player.SetArrayItems(name, items);
+        }
+
+        /// <summary>
+        /// Clones every accessory referenced by the unit and rewrites the
+        /// cloned unit's array to point at the new accessory ids.
+        /// </summary>
+        private static void CloneAccessories(SiiDocument doc, SiiUnit clone)
+        {
+            var items = clone.GetArrayItems(AccessoriesAttribute);
+            if (items.Count == 0) return;
+
+            var updated = new List<SiiValue>(items.Count);
+            foreach (var item in items)
+            {
+                string id = item.AsReferenceId();
+                var accessory = string.IsNullOrEmpty(id) ? null : doc.GetUnitById(id);
+
+                if (accessory == null)
+                {
+                    // 引用缺失时保留原值：删掉引用只会让游戏丢配件。
+                    updated.Add(item != null ? item.Clone() : null);
+                    continue;
+                }
+
+                var accessoryClone = accessory.CloneUnit();
+                accessoryClone.Id = NamelessId.Next(doc);
+                doc.AddUnit(accessoryClone);
+                updated.Add(new ReferenceValue(accessoryClone.Id));
+            }
+
+            clone.SetArrayItems(AccessoriesAttribute, updated);
+        }
+
+        /// <summary>
+        /// Gives the copy a plate that differs from every plate currently in
+        /// the document while preserving the <c>|country</c> suffix. An empty
+        /// plate (an unregistered stock vehicle) stays empty.
+        /// </summary>
+        private static void AssignUniqueLicensePlate(SiiDocument doc, SiiUnit clone)
+        {
+            string current = clone.GetString("license_plate");
+            if (string.IsNullOrEmpty(current)) return;
+
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != Constants.VehicleType && unit.Type != Constants.TrailerType) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (!string.IsNullOrEmpty(plate)) used.Add(plate);
+            }
+            used.Add(current);
+
+            int pipe = current.IndexOf('|');
+            string body = pipe >= 0 ? current.Substring(0, pipe) : current;
+            string suffix = pipe >= 0 ? current.Substring(pipe) : string.Empty;
+
+            char[] chars = body.ToCharArray();
+            for (int pos = chars.Length - 1; pos >= 0; pos--)
+            {
+                char original = chars[pos];
+                if (!IsAsciiAlphaNumeric(original)) continue;
+
+                for (int delta = 1; delta < 36; delta++)
+                {
+                    char candidate = MutateChar(original, delta);
+                    if (candidate == original) continue;
+
+                    chars[pos] = candidate;
+                    string plate = new string(chars) + suffix;
+                    if (!used.Contains(plate))
+                    {
+                        clone.SetScalarPreserveStyle("license_plate", plate);
+                        return;
+                    }
+                }
+
+                chars[pos] = original;
+            }
+
+            // 车牌全是空格/符号等极端情况：追加序号保证唯一。
+            for (int n = 1; ; n++)
+            {
+                string plate = body + n.ToString(CultureInfo.InvariantCulture) + suffix;
+                if (!used.Contains(plate))
+                {
+                    clone.SetScalarPreserveStyle("license_plate", plate);
+                    return;
+                }
+            }
+        }
+
+        /// <summary>Returns whether the character is an ASCII letter or digit.</summary>
+        private static bool IsAsciiAlphaNumeric(char c)
+        {
+            return (c >= '0' && c <= '9') ||
+                   (c >= 'a' && c <= 'z') ||
+                   (c >= 'A' && c <= 'Z');
+        }
+
+        /// <summary>Cycles an ASCII letter or digit by <paramref name="delta"/>.</summary>
+        private static char MutateChar(char c, int delta)
+        {
+            if (c >= '0' && c <= '9') return (char)('0' + ((c - '0' + delta) % 10));
+            if (c >= 'a' && c <= 'z') return (char)('a' + ((c - 'a' + delta) % 26));
+            if (c >= 'A' && c <= 'Z') return (char)('A' + ((c - 'A' + delta) % 26));
+            return c;
+        }
+
+        /// <summary>Creates an empty profit log for a copied truck.</summary>
+        private static string CreateProfitLog(SiiDocument doc)
+        {
+            var unit = new SiiUnit(Constants.ProfitLogType, NamelessId.Next(doc));
+            unit.SetArrayItems("stats_data", new List<SiiValue>());
+            unit.SetScalar("acc_distance_free", 0L);
+            unit.SetScalar("acc_distance_on_job", 0L);
+            unit.SetScalar("history_age", 0L);
+            doc.AddUnit(unit);
+            return unit.Id;
+        }
+
+        /// <summary>
+        /// Creates an empty utilization log for a copied trailer. The field
+        /// names and their zero values mirror a real save-file sample.
+        /// </summary>
+        private static string CreateTrailerUtilizationLog(SiiDocument doc)
+        {
+            var unit = new SiiUnit("trailer_utilization_log", NamelessId.Next(doc));
+            unit.SetArrayItems("entries", new List<SiiValue>());
+            unit.SetScalar("total_driven_distance_km", 0L);
+            unit.SetScalar("total_transported_cargoes", 0L);
+            unit.SetScalar("total_transported_weight", 0L);
+            doc.AddUnit(unit);
+            return unit.Id;
+        }
+    }
+}

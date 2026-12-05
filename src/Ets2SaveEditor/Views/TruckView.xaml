@@ -17,6 +17,15 @@
                         <Run Text=" 辆。也可以在表格右侧「操作」列里只修理/加满某一辆。"/>
                     </TextBlock>
                 </StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <TextBlock Text="复制到车库：" VerticalAlignment="Center" Margin="0,0,6,0"
+                               Foreground="{StaticResource MutedBrush}"/>
+                    <ComboBox Width="180" ItemsSource="{Binding TargetGarages}"
+                              SelectedItem="{Binding SelectedTargetGarage}"
+                              DisplayMemberPath="CityName" ToolTip="复制到车库"/>
+                    <TextBlock VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
+                               Foreground="{StaticResource MutedBrush}" Text="{Binding CopyMessage}"/>
+                </StackPanel>
                 <TextBlock Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"
                            Text="说明：游戏存档不记录卡车型号（该信息不在存档里），因此只能以车牌标识；磨损以百分比显示（只读）。"/>
             </StackPanel>
@@ -37,15 +46,18 @@
                 <DataGridTextColumn Header="轮胎不可修复" Binding="{Binding WheelWearUnfixable, StringFormat=P0}" IsReadOnly="True" Width="110"/>
                 <DataGridTextColumn Header="剩余油量" Binding="{Binding Fuel, StringFormat=P0}" Width="90"/>
                 <DataGridTextColumn Header="里程(km)" Binding="{Binding Odometer}" IsReadOnly="True" Width="100"/>
-                <DataGridTemplateColumn Header="操作" Width="150">
+                <DataGridTemplateColumn Header="操作" Width="230">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <StackPanel Orientation="Horizontal">
                                 <Button Content="修理" Padding="8,3" Margin="0,0,4,0"
                                         Command="{Binding DataContext.RepairOneCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                         CommandParameter="{Binding}"/>
-                                <Button Content="加满油" Padding="8,3"
+                                <Button Content="加满油" Padding="8,3" Margin="0,0,4,0"
                                         Command="{Binding DataContext.RefuelOneCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                        CommandParameter="{Binding}"/>
+                                <Button Content="复制到车库" Padding="8,3"
+                                        Command="{Binding DataContext.CopyOneCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                         CommandParameter="{Binding}"/>
                             </StackPanel>
                         </DataTemplate>

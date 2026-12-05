@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -9,6 +11,10 @@ namespace Ets2SaveEditor.ViewModels
     public partial class TrailerViewModel : ObservableObject
     {
         [ObservableProperty] private ObservableCollection<Trailer> _items = new();
+        [ObservableProperty] private ObservableCollection<Garage> _targetGarages = new();
+        [ObservableProperty] private Garage? _selectedTargetGarage;
+        [ObservableProperty] private string _copyMessage = string.Empty;
+
         private SaveFile? _sf;
 
         public void LoadFrom(SaveFile sf) { _sf = sf; Refresh(); }
@@ -16,13 +22,32 @@ namespace Ets2SaveEditor.ViewModels
 
         private void Refresh()
         {
-            if (_sf == null) { Items = new ObservableCollection<Trailer>(); return; }
+            string previousGarageId = SelectedTargetGarage != null ? SelectedTargetGarage.Id : string.Empty;
+
+            var garages = _sf != null ? _sf.GetGarages() : new List<Garage>();
+            TargetGarages = new ObservableCollection<Garage>(garages);
+
+            SelectedTargetGarage = null;
+            foreach (var garage in TargetGarages)
+            {
+                if (garage.Id == previousGarageId)
+                {
+                    SelectedTargetGarage = garage;
+                    break;
+                }
+            }
+
+            if (_sf == null)
+            {
+                Items = new ObservableCollection<Trailer>();
+                return;
+            }
 
             var all = _sf.GetTrailers();
             if (OnlyInGarage)
             {
                 // 存档里会保留玩家卖掉/换掉的挂车单元，只显示还停在车库的。
-                var owned = new System.Collections.Generic.List<Trailer>();
+                var owned = new List<Trailer>();
                 foreach (var t in all) if (t.IsInGarage) owned.Add(t);
                 Items = new ObservableCollection<Trailer>(owned);
             }
@@ -46,5 +71,33 @@ namespace Ets2SaveEditor.ViewModels
         /// <summary>只修理指定的一辆挂车。</summary>
         [RelayCommand]
         private void RepairOne(Trailer t) { if (t == null) return; t.Repair(); Refresh(); }
+
+        /// <summary>把指定的一辆挂车复制到选中的车库（原件保留）。</summary>
+        [RelayCommand]
+        private void CopyOne(Trailer t)
+        {
+            if (_sf == null || t == null)
+            {
+                CopyMessage = "请选择一辆挂车。";
+                return;
+            }
+            if (SelectedTargetGarage == null)
+            {
+                CopyMessage = "请先选择目标车库。";
+                return;
+            }
+
+            try
+            {
+                string city = SelectedTargetGarage.CityName;
+                var copy = FleetDuplicator.DuplicateTrailer(_sf.Document, t, SelectedTargetGarage);
+                Refresh();
+                CopyMessage = "已复制车牌 " + copy.LicensePlate + " 到 " + city + " 车库";
+            }
+            catch (Exception ex)
+            {
+                CopyMessage = "复制失败：" + ex.Message;
+            }
+        }
     }
 }

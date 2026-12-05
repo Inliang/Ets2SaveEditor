@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -9,6 +11,10 @@ namespace Ets2SaveEditor.ViewModels
     public partial class TruckViewModel : ObservableObject
     {
         [ObservableProperty] private ObservableCollection<Vehicle> _items = new();
+        [ObservableProperty] private ObservableCollection<Garage> _targetGarages = new();
+        [ObservableProperty] private Garage? _selectedTargetGarage;
+        [ObservableProperty] private string _copyMessage = string.Empty;
+
         private SaveFile? _sf;
 
         public void LoadFrom(SaveFile sf) { _sf = sf; Refresh(); }
@@ -16,14 +22,34 @@ namespace Ets2SaveEditor.ViewModels
 
         private void Refresh()
         {
-            if (_sf == null) { Items = new ObservableCollection<Vehicle>(); return; }
+            string previousGarageId = SelectedTargetGarage != null ? SelectedTargetGarage.Id : string.Empty;
+
+            var garages = _sf != null ? _sf.GetGarages() : new List<Garage>();
+            TargetGarages = new ObservableCollection<Garage>(garages);
+
+            SelectedTargetGarage = null;
+            foreach (var garage in TargetGarages)
+            {
+                if (garage.Id == previousGarageId)
+                {
+                    SelectedTargetGarage = garage;
+                    break;
+                }
+            }
+
+            if (_sf == null)
+            {
+                Items = new ObservableCollection<Vehicle>();
+                OwnedCount = 0;
+                return;
+            }
 
             var all = _sf.GetVehicles();
             if (OnlyInGarage)
             {
                 // 存档里会保留玩家卖掉的车对应的 vehicle 单元，
                 // 只有还停在车库车位上的才算「拥有」。
-                var owned = new System.Collections.Generic.List<Vehicle>();
+                var owned = new List<Vehicle>();
                 foreach (var v in all) if (v.IsInGarage) owned.Add(v);
                 Items = new ObservableCollection<Vehicle>(owned);
             }
@@ -61,5 +87,33 @@ namespace Ets2SaveEditor.ViewModels
         /// <summary>只给指定的一辆车加满油。</summary>
         [RelayCommand]
         private void RefuelOne(Vehicle v) { if (v == null) return; v.Refuel(); Refresh(); }
+
+        /// <summary>把指定的一辆车复制到选中的车库（原件保留）。</summary>
+        [RelayCommand]
+        private void CopyOne(Vehicle v)
+        {
+            if (_sf == null || v == null)
+            {
+                CopyMessage = "请选择一辆卡车。";
+                return;
+            }
+            if (SelectedTargetGarage == null)
+            {
+                CopyMessage = "请先选择目标车库。";
+                return;
+            }
+
+            try
+            {
+                string city = SelectedTargetGarage.CityName;
+                var copy = FleetDuplicator.DuplicateVehicle(_sf.Document, v, SelectedTargetGarage);
+                Refresh();
+                CopyMessage = "已复制车牌 " + copy.LicensePlate + " 到 " + city + " 车库";
+            }
+            catch (Exception ex)
+            {
+                CopyMessage = "复制失败：" + ex.Message;
+            }
+        }
     }
 }

@@ -101,6 +101,7 @@ namespace Ets2SaveEditor.Tests
             failures += TestRealSave();
             failures += TestRepairClearsUnfixable();
             failures += TestSlotPick();
+            failures += TestFleetDuplicate();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -4465,6 +4466,312 @@ namespace Ets2SaveEditor.Tests
             Console.WriteLine($"[slotpick] buildSaveMessageFiveSteps={fiveStepsOk}");
             if (!fiveStepsOk) { Console.WriteLine("FAIL: [slotpick] BuildSaveMessage must show the full five-step guide"); failures++; }
 
+            return failures;
+        }
+
+        /// <summary>
+        /// 车队复制：车头/挂车各自复制到另一个车库，验证原件保留、配件深拷贝、
+        /// player 平行数组同步、车库槽位不变、往返无损与 id 唯一。
+        /// </summary>
+        private static int TestFleetDuplicate()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.alpha {\n" +
+                " vehicles: 5\n" +
+                " vehicles[0]: _nameless.250.c690.b078\n" +
+                " vehicles[1]: null\n vehicles[2]: null\n vehicles[3]: null\n vehicles[4]: null\n" +
+                " drivers: 5\n" +
+                " drivers[0]: null\n drivers[1]: null\n drivers[2]: null\n drivers[3]: null\n drivers[4]: null\n" +
+                " trailers: 1\n" +
+                " trailers[0]: _nameless.250.c689.7918\n" +
+                " status: 3\n profit_log: _nameless.250.c6a2.f5b8\n productivity: 0\n" +
+                "}\n" +
+                "garage : garage.beta {\n" +
+                " vehicles: 5\n" +
+                " vehicles[0]: null\n vehicles[1]: null\n vehicles[2]: null\n vehicles[3]: null\n vehicles[4]: null\n" +
+                " drivers: 5\n" +
+                " drivers[0]: null\n drivers[1]: null\n drivers[2]: null\n drivers[3]: null\n drivers[4]: null\n" +
+                " trailers: 0\n" +
+                " status: 3\n profit_log: _nameless.250.c6a2.f5b8\n productivity: 0\n" +
+                "}\n" +
+                "vehicle : _nameless.250.c690.b078 {\n" +
+                " engine_wear: &3f000000\n transmission_wear: &3f000000\n cabin_wear: &3f000000\n" +
+                " chassis_wear: &3f000000\n engine_wear_unfixable: 0\n fuel_relative: &3ecccccd\n" +
+                " wheels_wear: 2\n wheels_wear[0]: &3f000000\n wheels_wear[1]: &3f000000\n" +
+                " odometer: 12345\n license_plate: \"DW 853SA|poland\"\n license_plate_type: truck\n" +
+                " accessories: 2\n" +
+                " accessories[0]: _nameless.250.c696.1d68\n accessories[1]: _nameless.250.c696.25a8\n" +
+                "}\n" +
+                "vehicle_accessory : _nameless.250.c696.1d68 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.250.c696.25a8 {\n" +
+                " data_path: \"/def/vehicle/truck/cabin.sii\"\n refund: 200\n}\n" +
+                "trailer : _nameless.250.c689.7918 {\n" +
+                " trailer_definition: _nameless.250.c491.68a8\n slave_trailer: null\n" +
+                " trailer_body_wear: &3e800000\n chassis_wear: &3e800000\n cargo_damage: &3e000000\n" +
+                " wheels_wear: 1\n wheels_wear[0]: &3e800000\n" +
+                " odometer: 54321\n license_plate: \"DW 7949A|poland\"\n license_plate_type: trailer\n" +
+                " accessories: 1\n accessories[0]: _nameless.250.c695.f9c8\n" +
+                "}\n" +
+                "vehicle_accessory : _nameless.250.c695.f9c8 {\n" +
+                " data_path: \"/def/vehicle/trailer/chassis.sii\"\n refund: 300\n}\n" +
+                "trailer_def : _nameless.250.c491.68a8 {\n" +
+                " source_name: \"trailer_def.scs.box.single\"\n}\n" +
+                "profit_log : _nameless.250.c6a2.f5b8 {\n" +
+                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "player : _nameless.250.c6ff.0001 {\n" +
+                " trucks: 0\n truck_profit_logs: 0\n trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
+                " drivers: 0\n my_vehicles: 0\n assigned_vehicles: 0\n" +
+                "}\n" +
+                "}\n";
+
+            string dir = CreateTempDir("fleet_duplicate");
+            string inPath = Path.Combine(dir, "fleet.sii");
+            File.WriteAllText(inPath, sample);
+
+            var sf = new SaveFile();
+            sf.Load(inPath);
+
+            var alpha = sf.GetGarages().First(g => g.Id == "garage.alpha");
+            var beta = sf.GetGarages().First(g => g.Id == "garage.beta");
+            var sourceVehicle = sf.GetVehicles().First(v => v.Unit.Id == "_nameless.250.c690.b078");
+            var sourceTrailer = sf.GetTrailers().First(t => t.Unit.Id == "_nameless.250.c689.7918");
+
+            string truckId = sourceVehicle.Unit.Id;
+            string trailerId = sourceTrailer.Unit.Id;
+            string originalTruckPlate = sourceVehicle.Unit.GetString("license_plate");
+            string originalTrailerPlate = sourceTrailer.Unit.GetString("license_plate");
+            string truckAcc0 = Ids(sourceVehicle.Unit, "accessories")[0];
+            string truckAcc1 = Ids(sourceVehicle.Unit, "accessories")[1];
+            string trailerAcc0 = Ids(sourceTrailer.Unit, "accessories")[0];
+            string trailerDefId = sourceTrailer.Unit.GetReference("trailer_definition");
+
+            int betaDriverSlotsBefore = beta.Unit.GetArrayItems("drivers").Count;
+            string betaDriversBefore = string.Join(",", Ids(beta.Unit, "drivers"));
+            var playerBefore = sf.Document.GetFirstByType("player");
+            int playerDriverSlotsBefore = playerBefore.GetArrayItems("drivers").Count;
+
+            // 重复调用两次，验证新 id 分配不会冲突。
+            var truckCopy1 = FleetDuplicator.DuplicateVehicle(sf.Document, sourceVehicle, beta);
+            var truckCopy2 = FleetDuplicator.DuplicateVehicle(sf.Document, sourceVehicle, beta);
+            var trailerCopy1 = FleetDuplicator.DuplicateTrailer(sf.Document, sourceTrailer, beta);
+            var trailerCopy2 = FleetDuplicator.DuplicateTrailer(sf.Document, sourceTrailer, beta);
+
+            var allIds = sf.Document.Units.Where(u => u != null).Select(u => u.Id).ToList();
+            Check(allIds.Count == allIds.Distinct(StringComparer.Ordinal).Count(),
+                  "重复复制后全部单元 id 唯一");
+
+            var idRegex = new Regex(@"^_nameless\.[0-9a-f]+\.[0-9a-f]{4}\.[0-9a-f]{4}$");
+            bool copyIdsOk = idRegex.IsMatch(truckCopy1.Unit.Id) &&
+                             idRegex.IsMatch(truckCopy2.Unit.Id) &&
+                             idRegex.IsMatch(trailerCopy1.Unit.Id) &&
+                             idRegex.IsMatch(trailerCopy2.Unit.Id) &&
+                             truckCopy1.Unit.Id != truckId &&
+                             truckCopy2.Unit.Id != truckId &&
+                             truckCopy1.Unit.Id != truckCopy2.Unit.Id &&
+                             trailerCopy1.Unit.Id != trailerId &&
+                             trailerCopy1.Unit.Id != trailerCopy2.Unit.Id &&
+                             !truckCopy1.Unit.Id.StartsWith("vehicle.", StringComparison.Ordinal);
+            Check(copyIdsOk, "副本使用全新 nameless id（非 vehicle. 前缀）");
+
+            Check(Ids(alpha.Unit, "vehicles").Contains(truckId) &&
+                  Ids(alpha.Unit, "trailers").Contains(trailerId),
+                  "源车库仍保有原车与原挂车");
+
+            var betaVehicles = beta.Unit.GetArrayItems("vehicles");
+            bool vehicleSlotsOk = betaVehicles.Count == 5 &&
+                                  Ids(beta.Unit, "vehicles").Count == 2 &&
+                                  string.IsNullOrEmpty(betaVehicles[2].AsReferenceId()) &&
+                                  string.IsNullOrEmpty(betaVehicles[3].AsReferenceId()) &&
+                                  string.IsNullOrEmpty(betaVehicles[4].AsReferenceId());
+            Check(vehicleSlotsOk, "目标车库 vehicles 仍定长 5，null 空位保留");
+            Check(beta.Unit.GetArrayItems("trailers").Count == 2,
+                  "目标车库 trailers 变长数组各追加一份");
+
+            var truckAccCopy = Ids(truckCopy1.Unit, "accessories");
+            var trailerAccCopy = Ids(trailerCopy1.Unit, "accessories");
+            bool accessoriesOk = truckAccCopy.Count == 2 &&
+                                 truckAccCopy.All(id => id != truckAcc0 && id != truckAcc1 && allIds.Contains(id)) &&
+                                 trailerAccCopy.Count == 1 &&
+                                 trailerAccCopy[0] != trailerAcc0 &&
+                                 allIds.Contains(trailerAccCopy[0]);
+            Check(accessoriesOk, "配件逐个克隆且副本 accessories[] 指向新配件");
+            Check(sf.Document.GetUnitById(truckAccCopy[0]).GetString("data_path") ==
+                      sf.Document.GetUnitById(truckAcc0).GetString("data_path"),
+                  "克隆配件内容与原配件一致");
+
+            var player = sf.Document.GetFirstByType("player");
+            var truckArray = Ids(player, "trucks");
+            var profitLogs = Ids(player, "truck_profit_logs");
+            var trailerArray = Ids(player, "trailers");
+            var utilizationLogs = Ids(player, "trailer_utilization_logs");
+            var trailerDefs = Ids(player, "trailer_defs");
+            Check(truckArray.Count == 2 && profitLogs.Count == 2 &&
+                  trailerArray.Count == 2 && utilizationLogs.Count == 2 && trailerDefs.Count == 2,
+                  "player 五个平行数组各 +1 且长度相等");
+            Check(trailerDefs.All(id => id == trailerDefId), "trailer_defs 复制原定义引用");
+
+            bool profitLogOk = profitLogs.All(id =>
+            {
+                var log = sf.Document.GetUnitById(id);
+                return log != null && log.Type == "profit_log" &&
+                       log.GetArrayItems("stats_data").Count == 0 &&
+                       log.GetLong("acc_distance_free") == 0 &&
+                       log.GetLong("acc_distance_on_job") == 0 &&
+                       log.GetLong("history_age") == 0;
+            });
+            Check(profitLogOk, "新建 profit_log 统计为空");
+
+            bool utilizationLogOk = utilizationLogs.All(id =>
+            {
+                var log = sf.Document.GetUnitById(id);
+                return log != null && log.Type == "trailer_utilization_log" &&
+                       log.GetArrayItems("entries").Count == 0 &&
+                       log.GetLong("total_driven_distance_km") == 0 &&
+                       log.GetLong("total_transported_cargoes") == 0 &&
+                       log.GetLong("total_transported_weight") == 0;
+            });
+            Check(utilizationLogOk, "新建 trailer_utilization_log 统计为零");
+
+            Check(sf.Document.FindGarageOwner(truckCopy1.Unit.Id) == "garage.beta" &&
+                  sf.Document.FindGarageOwner(trailerCopy1.Unit.Id) == "garage.beta",
+                  "FindGarageOwner 找到副本所属车库");
+
+            string truckCopyPlate = truckCopy1.Unit.GetString("license_plate");
+            string trailerCopyPlate = trailerCopy1.Unit.GetString("license_plate");
+            Check(truckCopyPlate != originalTruckPlate &&
+                  truckCopyPlate.EndsWith("|poland", StringComparison.Ordinal) &&
+                  trailerCopyPlate != originalTrailerPlate &&
+                  trailerCopyPlate.EndsWith("|poland", StringComparison.Ordinal),
+                  "副本车牌唯一且保留 |country 后缀");
+            Check(sourceVehicle.Unit.GetString("license_plate") == originalTruckPlate &&
+                  sourceTrailer.Unit.GetString("license_plate") == originalTrailerPlate,
+                  "原车车牌未被改动");
+            Check(truckCopy1.Unit.GetString("license_plate_type") == "truck" &&
+                  trailerCopy1.Unit.GetString("license_plate_type") == "trailer",
+                  "license_plate_type 与副本类型一致");
+
+            var copyTruckUnit = sf.Document.GetUnitById(truckCopy1.Unit.Id);
+            var copyTrailerUnit = sf.Document.GetUnitById(trailerCopy1.Unit.Id);
+            Check(copyTruckUnit.GetDouble("engine_wear") == sourceVehicle.Unit.GetDouble("engine_wear") &&
+                  copyTruckUnit.GetDouble("fuel_relative") == sourceVehicle.Unit.GetDouble("fuel_relative") &&
+                  copyTruckUnit.GetLong("odometer") == sourceVehicle.Unit.GetLong("odometer") &&
+                  copyTrailerUnit.GetDouble("trailer_body_wear") == sourceTrailer.Unit.GetDouble("trailer_body_wear") &&
+                  copyTrailerUnit.GetReference("trailer_definition") == trailerDefId &&
+                  copyTrailerUnit.GetReference("slave_trailer") == "null",
+                  "磨损/油量/里程/定义引用原样复制，slave_trailer 保持 null");
+
+            Check(beta.Unit.GetArrayItems("drivers").Count == betaDriverSlotsBefore &&
+                  string.Join(",", Ids(beta.Unit, "drivers")) == betaDriversBefore &&
+                  player.GetArrayItems("drivers").Count == playerDriverSlotsBefore,
+                  "司机数组未被触碰");
+
+            string outPath = Path.Combine(dir, "fleet.out.sii");
+            sf.Save(outPath, false);
+            string text = File.ReadAllText(outPath);
+            Check(!new Regex(@":\s*-?\d+\.\d+").IsMatch(text), "序列化输出无十进制小数");
+
+            var sf2 = new SaveFile();
+            sf2.Load(outPath);
+            var alpha2 = sf2.GetGarages().First(g => g.Id == "garage.alpha");
+            var beta2 = sf2.GetGarages().First(g => g.Id == "garage.beta");
+            var player2 = sf2.Document.GetFirstByType("player");
+
+            var truckArray2 = Ids(player2, "trucks");
+            var profitLogs2 = Ids(player2, "truck_profit_logs");
+            var trailerArray2 = Ids(player2, "trailers");
+            var utilizationLogs2 = Ids(player2, "trailer_utilization_logs");
+            var trailerDefs2 = Ids(player2, "trailer_defs");
+            Check(truckArray2.Count == profitLogs2.Count &&
+                  trailerArray2.Count == utilizationLogs2.Count &&
+                  trailerArray2.Count == trailerDefs2.Count &&
+                  truckArray2.Count == 2 && trailerArray2.Count == 2,
+                  "重载后 player 平行数组仍一一对应");
+            Check(Ids(alpha2.Unit, "vehicles").Contains(truckId) &&
+                  Ids(alpha2.Unit, "trailers").Contains(trailerId) &&
+                  beta2.Unit.GetArrayItems("vehicles").Count == 5 &&
+                  beta2.Unit.GetArrayItems("trailers").Count == 2,
+                  "重载后源车库与目标车库状态正确");
+            Check(sf2.Document.FindGarageOwner(truckCopy1.Unit.Id) == "garage.beta" &&
+                  sf2.Document.FindGarageOwner(trailerCopy1.Unit.Id) == "garage.beta",
+                  "重载后 FindGarageOwner 仍正确");
+            Check(beta2.Unit.GetArrayItems("drivers").Count == betaDriverSlotsBefore &&
+                  Ids(beta2.Unit, "drivers").Count == 0 &&
+                  player2.GetArrayItems("drivers").Count == playerDriverSlotsBefore,
+                  "重载后司机数组仍未变化");
+
+            var copyTruckAfter = sf2.Document.GetUnitById(truckCopy1.Unit.Id);
+            var copyTrailerAfter = sf2.Document.GetUnitById(trailerCopy1.Unit.Id);
+            bool persisted = copyTruckAfter != null && copyTrailerAfter != null &&
+                             copyTruckAfter.GetDouble("engine_wear") == sourceVehicle.Unit.GetDouble("engine_wear") &&
+                             copyTruckAfter.GetDouble("fuel_relative") == sourceVehicle.Unit.GetDouble("fuel_relative") &&
+                             copyTruckAfter.GetLong("odometer") == sourceVehicle.Unit.GetLong("odometer") &&
+                             copyTrailerAfter.GetDouble("trailer_body_wear") == sourceTrailer.Unit.GetDouble("trailer_body_wear") &&
+                             copyTruckAfter.GetString("license_plate") == truckCopyPlate &&
+                             copyTrailerAfter.GetString("license_plate") == trailerCopyPlate;
+            Check(persisted, "磨损/油量/车牌等属性序列化往返无损");
+
+            var copyTruckAccAfter = Ids(copyTruckAfter, "accessories");
+            var copyTrailerAccAfter = Ids(copyTrailerAfter, "accessories");
+            var clonedTruckAccAfter = copyTruckAccAfter.Count > 0
+                ? sf2.Document.GetUnitById(copyTruckAccAfter[0])
+                : null;
+            bool accessoriesPersisted = copyTruckAccAfter.Count == 2 &&
+                                        copyTruckAccAfter.All(id => idRegex.IsMatch(id) && sf2.Document.GetUnitById(id) != null) &&
+                                        copyTrailerAccAfter.Count == 1 &&
+                                        idRegex.IsMatch(copyTrailerAccAfter[0]) &&
+                                        sf2.Document.GetUnitById(copyTrailerAccAfter[0]) != null &&
+                                        clonedTruckAccAfter != null &&
+                                        clonedTruckAccAfter.GetLong("refund") == 100;
+            Check(accessoriesPersisted, "重载后新配件单元仍然存在且 id 合法");
+            bool trailerRefsOk = copyTrailerAfter != null &&
+                                 copyTrailerAfter.GetReference("trailer_definition") == trailerDefId &&
+                                 copyTrailerAfter.GetReference("slave_trailer") == "null";
+            Check(trailerRefsOk, "重载后挂车定义共享且 slave_trailer 仍为 null");
+
+            var namelessIds = sf2.Document.Units
+                .Where(u => u != null && u.Id.StartsWith("_nameless.", StringComparison.Ordinal))
+                .Select(u => u.Id)
+                .ToList();
+            Check(namelessIds.Count == namelessIds.Distinct(StringComparer.Ordinal).Count() &&
+                  namelessIds.All(id => idRegex.IsMatch(id)),
+                  "重载后全部 nameless id 合法且唯一");
+
+            var plates = new List<string>();
+            foreach (var unit in sf2.Document.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != "vehicle" && unit.Type != "trailer") continue;
+                string plate = unit.GetString("license_plate");
+                if (!string.IsNullOrEmpty(plate)) plates.Add(plate);
+            }
+            Check(plates.Count == plates.Distinct(StringComparer.Ordinal).Count(),
+                  "全文档在用车辆车牌唯一");
+
+            Console.WriteLine($"[fleet] trucks={truckArray2.Count} profitLogs={profitLogs2.Count} " +
+                              $"trailers={trailerArray2.Count} utilizationLogs={utilizationLogs2.Count} " +
+                              $"trailerDefs={trailerDefs2.Count} betaVehicleSlots={beta2.Unit.GetArrayItems("vehicles").Count}");
             return failures;
         }
     }
