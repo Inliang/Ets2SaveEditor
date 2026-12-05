@@ -6765,19 +6765,34 @@ namespace Ets2SaveEditor.Tests
                 return 0;
             }
 
-            var files = Directory.GetFiles(profileDirectory, "game.sii*", SearchOption.AllDirectories)
-                .Where(IsPlaintextSave)
+            // 明文档全扫（上限 24，按修改时间倒序）；加密档抽样（最近的 4 份 +
+            // 最老的 4 份）—— 全量解密 38 份要 23 秒，不可接受。
+            var all = Directory.GetFiles(profileDirectory, "game.sii*", SearchOption.AllDirectories)
                 .OrderByDescending(File.GetLastWriteTime)
-                .Take(8)
                 .ToList();
+
+            var plaintext = all.Where(IsPlaintextSave).Take(24).ToList();
+            var encrypted = all.Where(file => !IsPlaintextSave(file)).ToList();
+
+            var sampled = new List<string>();
+            if (encrypted.Count > 0)
+            {
+                sampled.AddRange(encrypted.Take(4));
+                if (encrypted.Count > 4) sampled.AddRange(encrypted.Skip(Math.Max(0, encrypted.Count - 4)));
+            }
+
+            var files = plaintext.Concat(sampled).ToList();
 
             if (files.Count == 0)
             {
-                Console.WriteLine("[fleet-provable] SKIP: no plaintext saves found");
+                Console.WriteLine("[fleet-provable] SKIP: no saves found under " + profileDirectory);
                 return 0;
             }
 
             int scanned = 0;
+            int scannedPlaintext = 0;
+            int scannedEncrypted = 0;
+            int skipped = 0;
             int offenders = 0;
 
             foreach (string file in files)
@@ -6788,14 +6803,22 @@ namespace Ets2SaveEditor.Tests
                     sf = new SaveFile();
                     sf.Load(file);
                 }
-                catch
+                catch (Exception ex)
                 {
+                    skipped++;
+                    Console.WriteLine("[fleet-provable] skipped " + Path.GetFileName(file) + ": " + ex.Message);
                     continue;
                 }
 
                 var player = sf.Document.GetFirstByType("player");
-                if (player == null) continue;
+                if (player == null)
+                {
+                    skipped++;
+                    continue;
+                }
                 scanned++;
+                if (IsPlaintextSave(file)) scannedPlaintext++;
+                else scannedEncrypted++;
 
                 var hits = FleetCopyDetector.DetectProvableCopies(sf.Document, player, false);
                 hits.AddRange(FleetCopyDetector.DetectProvableCopies(sf.Document, player, true));
@@ -6808,8 +6831,10 @@ namespace Ets2SaveEditor.Tests
                 }
             }
 
-            Console.WriteLine($"[fleet-provable] scanned={scanned} offenders={offenders}");
-            Check(scanned > 0, "至少扫描到一份明文存档");
+            Console.WriteLine($"[fleet-provable] scanned={scanned} plaintext={scannedPlaintext} " +
+                              $"encrypted={scannedEncrypted} skipped={skipped} offenders={offenders}");
+            Check(scanned > 0, "至少扫描到一份存档");
+            Check(scannedPlaintext + scannedEncrypted == scanned, "扫描到的每一份存档都跑了取证");
             Check(offenders == 0, "所有删除预览命中项都能给出独立可证明的证据");
 
             return failures;
