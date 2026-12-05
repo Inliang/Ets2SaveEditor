@@ -102,6 +102,8 @@ namespace Ets2SaveEditor.Tests
             failures += TestRepairClearsUnfixable();
             failures += TestSlotPick();
             failures += TestFleetDuplicate();
+            failures += TestFleetDuplicateRealSave();
+            failures += TestFleetGarageCapacity();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -4578,6 +4580,9 @@ namespace Ets2SaveEditor.Tests
             var trailerCopy1 = FleetDuplicator.DuplicateTrailer(sf.Document, sourceTrailer, beta);
             var trailerCopy2 = FleetDuplicator.DuplicateTrailer(sf.Document, sourceTrailer, beta);
 
+            string clonedDefId = trailerCopy1.Unit.GetReference("trailer_definition");
+            string clonedDefId2 = trailerCopy2.Unit.GetReference("trailer_definition");
+
             var allIds = sf.Document.Units.Where(u => u != null).Select(u => u.Id).ToList();
             Check(allIds.Count == allIds.Distinct(StringComparer.Ordinal).Count(),
                   "重复复制后全部单元 id 唯一");
@@ -4630,7 +4635,15 @@ namespace Ets2SaveEditor.Tests
             Check(truckArray.Count == 2 && profitLogs.Count == 2 &&
                   trailerArray.Count == 2 && utilizationLogs.Count == 2 && trailerDefs.Count == 2,
                   "player 五个平行数组各 +1 且长度相等");
-            Check(trailerDefs.All(id => id == trailerDefId), "trailer_defs 复制原定义引用");
+            bool trailerDefsOk = trailerDefs.Count == trailerDefs.Distinct(StringComparer.Ordinal).Count() &&
+                                 trailerDefs.Contains(clonedDefId) &&
+                                 trailerDefs.Contains(clonedDefId2) &&
+                                 clonedDefId != trailerDefId &&
+                                 clonedDefId != clonedDefId2 &&
+                                 sf.Document.GetUnitById(clonedDefId)?.Type == "trailer_def" &&
+                                 sf.Document.GetUnitById(clonedDefId2)?.Type == "trailer_def" &&
+                                 sf.Document.GetUnitById(trailerDefId)?.Type == "trailer_def";
+            Check(trailerDefsOk, "trailer_defs 追加两个全新独占定义，无重复引用");
 
             bool profitLogOk = profitLogs.All(id =>
             {
@@ -4678,9 +4691,11 @@ namespace Ets2SaveEditor.Tests
                   copyTruckUnit.GetDouble("fuel_relative") == sourceVehicle.Unit.GetDouble("fuel_relative") &&
                   copyTruckUnit.GetLong("odometer") == sourceVehicle.Unit.GetLong("odometer") &&
                   copyTrailerUnit.GetDouble("trailer_body_wear") == sourceTrailer.Unit.GetDouble("trailer_body_wear") &&
-                  copyTrailerUnit.GetReference("trailer_definition") == trailerDefId &&
-                  copyTrailerUnit.GetReference("slave_trailer") == "null",
-                  "磨损/油量/里程/定义引用原样复制，slave_trailer 保持 null");
+                  copyTrailerUnit.GetReference("trailer_definition") == clonedDefId &&
+                  copyTrailerUnit.GetReference("slave_trailer") == "null" &&
+                  sf.Document.GetUnitById(clonedDefId).GetString("source_name") ==
+                      sf.Document.GetUnitById(trailerDefId).GetString("source_name"),
+                  "磨损/油量/里程原样复制，定义深拷贝，slave_trailer 保持 null");
 
             Check(beta.Unit.GetArrayItems("drivers").Count == betaDriverSlotsBefore &&
                   string.Join(",", Ids(beta.Unit, "drivers")) == betaDriversBefore &&
@@ -4708,6 +4723,11 @@ namespace Ets2SaveEditor.Tests
                   trailerArray2.Count == trailerDefs2.Count &&
                   truckArray2.Count == 2 && trailerArray2.Count == 2,
                   "重载后 player 平行数组仍一一对应");
+            Check(trailerDefs2.Count == trailerDefs2.Distinct(StringComparer.Ordinal).Count() &&
+                  trailerDefs2.Contains(clonedDefId) &&
+                  trailerDefs2.Contains(clonedDefId2) &&
+                  clonedDefId != clonedDefId2,
+                  "重载后 trailer_defs 无重复且包含两个新定义");
             Check(Ids(alpha2.Unit, "vehicles").Contains(truckId) &&
                   Ids(alpha2.Unit, "trailers").Contains(trailerId) &&
                   beta2.Unit.GetArrayItems("vehicles").Count == 5 &&
@@ -4746,9 +4766,10 @@ namespace Ets2SaveEditor.Tests
                                         clonedTruckAccAfter.GetLong("refund") == 100;
             Check(accessoriesPersisted, "重载后新配件单元仍然存在且 id 合法");
             bool trailerRefsOk = copyTrailerAfter != null &&
-                                 copyTrailerAfter.GetReference("trailer_definition") == trailerDefId &&
-                                 copyTrailerAfter.GetReference("slave_trailer") == "null";
-            Check(trailerRefsOk, "重载后挂车定义共享且 slave_trailer 仍为 null");
+                                 copyTrailerAfter.GetReference("trailer_definition") == clonedDefId &&
+                                 copyTrailerAfter.GetReference("slave_trailer") == "null" &&
+                                 sf2.Document.GetUnitById(clonedDefId)?.Type == "trailer_def";
+            Check(trailerRefsOk, "重载后副本挂车指向新定义且 slave_trailer 仍为 null");
 
             var namelessIds = sf2.Document.Units
                 .Where(u => u != null && u.Id.StartsWith("_nameless.", StringComparison.Ordinal))
@@ -4772,6 +4793,202 @@ namespace Ets2SaveEditor.Tests
             Console.WriteLine($"[fleet] trucks={truckArray2.Count} profitLogs={profitLogs2.Count} " +
                               $"trailers={trailerArray2.Count} utilizationLogs={utilizationLogs2.Count} " +
                               $"trailerDefs={trailerDefs2.Count} betaVehicleSlots={beta2.Unit.GetArrayItems("vehicles").Count}");
+            return failures;
+        }
+
+        /// <summary>
+        /// 真实存档回归：只读复制 autosave 做损坏诊断，并在干净的真实存档副本上
+        /// 执行「复制挂车 → 保存 → 重载」，确认 player 并行引用无重复。
+        /// </summary>
+        private static int TestFleetDuplicateRealSave()
+        {
+            if (!File.Exists(RealSavePath))
+            {
+                Console.WriteLine("[fleet-real] SKIP: real save not found");
+                return 0;
+            }
+
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-real] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            bool Unique(List<string> ids) => ids.Count == ids.Distinct(StringComparer.Ordinal).Count();
+
+            string dir = CreateTempDir("fleet_real");
+            string slotDirectory = Path.GetDirectoryName(RealSavePath) ?? string.Empty;
+            string saveDirectory = !string.IsNullOrEmpty(slotDirectory)
+                ? Path.GetDirectoryName(slotDirectory) ?? string.Empty
+                : string.Empty;
+
+            // 1) 只读诊断用户被写坏的 autosave：不修改原文件，也不要求它仍然损坏。
+            if (!string.IsNullOrEmpty(saveDirectory))
+            {
+                string autosavePath = Path.Combine(saveDirectory, "autosave", "game.sii");
+                if (File.Exists(autosavePath))
+                {
+                    string autosaveCopy = Path.Combine(dir, "autosave_readonly_copy.sii");
+                    File.Copy(autosavePath, autosaveCopy, true);
+
+                    var autosave = new SaveFile();
+                    autosave.Load(autosaveCopy);
+                    var autoDefs = Ids(autosave.Document.GetFirstByType("player"), "trailer_defs");
+                    Console.WriteLine($"[fleet-real] autosave trailer_defs={autoDefs.Count} " +
+                                      $"duplicates={autoDefs.Count - autoDefs.Distinct(StringComparer.Ordinal).Count()}");
+                }
+            }
+
+            // 2) 干净的真实存档副本：执行复制并验证保存后的引用完整性。
+            string cleanCopy = Path.Combine(dir, "clean_game_copy.sii");
+            File.Copy(RealSavePath, cleanCopy, true);
+
+            var sf = new SaveFile();
+            sf.Load(cleanCopy);
+
+            var player = sf.Document.GetFirstByType("player");
+            var defsBefore = Ids(player, "trailer_defs");
+            Check(Unique(defsBefore), "干净存档原 trailer_defs 无重复");
+
+            Garage? sourceGarage = null;
+            Trailer? sourceTrailer = null;
+            foreach (var garage in sf.GetGarages())
+            {
+                if (garage.Trailers.Count == 0) continue;
+
+                foreach (string trailerId in garage.Trailers)
+                {
+                    var unit = sf.Document.GetUnitById(trailerId);
+                    if (unit == null) continue;
+
+                    string definitionId = unit.GetReference("trailer_definition");
+                    if (string.IsNullOrEmpty(definitionId)) continue;
+                    if (sf.Document.GetUnitById(definitionId)?.Type != "trailer_def") continue;
+
+                    sourceGarage = garage;
+                    sourceTrailer = new Trailer(unit, sf.Document);
+                    break;
+                }
+
+                if (sourceTrailer != null) break;
+            }
+
+            if (sourceGarage == null || sourceTrailer == null)
+            {
+                Check(false, "真实存档里找不到可复制且带 trailer_def 的挂车");
+                return failures;
+            }
+
+            string originalDefId = sourceTrailer.Unit.GetReference("trailer_definition");
+            var originalDef = sf.Document.GetUnitById(originalDefId);
+            var copy = FleetDuplicator.DuplicateTrailer(sf.Document, sourceTrailer, sourceGarage);
+            string newDefId = copy.Unit.GetReference("trailer_definition");
+            var newDef = sf.Document.GetUnitById(newDefId);
+
+            var defsAfter = Ids(player, "trailer_defs");
+            Check(Unique(defsAfter) &&
+                  defsAfter.Count == defsBefore.Count + 1 &&
+                  defsAfter.Contains(newDefId) &&
+                  defsAfter.Contains(originalDefId),
+                  "复制后 trailer_defs 数量 +1，原 def 保留且新 def 已登记");
+            Check(newDefId != originalDefId &&
+                  newDef != null &&
+                  newDef.Type == "trailer_def" &&
+                  newDef.GetString("source_name") == originalDef.GetString("source_name"),
+                  "副本挂车使用全新且内容一致的 trailer_def");
+            Check(copy.Unit.GetReference("trailer_definition") == newDefId,
+                  "副本挂车的 trailer_definition 指向新 def");
+
+            string outPath = Path.Combine(dir, "fleet_real.out.sii");
+            sf.Save(outPath, false);
+
+            var sf2 = new SaveFile();
+            sf2.Load(outPath);
+            var player2 = sf2.Document.GetFirstByType("player");
+
+            var trucks2 = Ids(player2, "trucks");
+            var logs2 = Ids(player2, "truck_profit_logs");
+            var trailers2 = Ids(player2, "trailers");
+            var utils2 = Ids(player2, "trailer_utilization_logs");
+            var defs2 = Ids(player2, "trailer_defs");
+
+            Check(Unique(trucks2) && Unique(logs2) && Unique(trailers2) &&
+                  Unique(utils2) && Unique(defs2),
+                  "重载后 player 五个并行数组内均无重复引用");
+            Check(trucks2.Count == logs2.Count &&
+                  trailers2.Count == utils2.Count &&
+                  trailers2.Count == defs2.Count,
+                  "重载后 player 并行数组长度对应");
+            Check(defs2.Count == defsBefore.Count + 1 &&
+                  defs2.Contains(newDefId) &&
+                  sf2.Document.GetUnitById(newDefId)?.Type == "trailer_def",
+                  "重载后 trailer_defs 保留新 def 且无重复");
+
+            var referencedDefinitions = new List<string>();
+            foreach (string trailerId in trailers2)
+            {
+                var unit = sf2.Document.GetUnitById(trailerId);
+                if (unit != null) referencedDefinitions.Add(unit.GetReference("trailer_definition"));
+            }
+            Check(Unique(referencedDefinitions) &&
+                  referencedDefinitions.Count == trailers2.Count &&
+                  referencedDefinitions.All(id => !string.IsNullOrEmpty(id)),
+                  "重载后每辆挂车的定义引用互不重复");
+
+            Console.WriteLine($"[fleet-real] trailers={trailers2.Count} trailerDefs={defs2.Count} " +
+                              $"newDef={newDefId}");
+            return failures;
+        }
+
+        /// <summary>车库容量应按 status 推导，满员时给出可显示的中文提示。</summary>
+        private static int TestFleetGarageCapacity()
+        {
+            int failures = 0;
+
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.small {\n" +
+                " vehicles: 1\n vehicles[0]: _nameless.1.0001.0001\n" +
+                " drivers: 0\n trailers: 0\n status: 6\n profit_log: null\n productivity: 0\n" +
+                "}\n" +
+                "vehicle : _nameless.1.0001.0001 {\n" +
+                " license_plate: \"\"\n accessories: 0\n}\n" +
+                "player : _nameless.1.0002.0001 {\n" +
+                " trucks: 0\n truck_profit_logs: 0\n}\n" +
+                "}\n";
+
+            var doc = SiiParser.Parse(sample, BuiltInSiiSchema.Instance);
+            var source = new Vehicle(doc.GetUnitById("_nameless.1.0001.0001"), doc);
+            var target = new Garage(doc.GetUnitById("garage.small"));
+
+            string message = string.Empty;
+            try
+            {
+                FleetDuplicator.DuplicateVehicle(doc, source, target);
+            }
+            catch (Exception ex)
+            {
+                message = ex.Message;
+            }
+
+            bool ok = message.Contains("车库已满") && message.Contains("最多 1 辆");
+            Console.WriteLine("[fleet-cap] " + (ok ? "OK" : "FAIL") + " message='" + message + "'");
+            if (!ok) failures++;
+
             return failures;
         }
     }

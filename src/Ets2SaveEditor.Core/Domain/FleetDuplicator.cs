@@ -11,8 +11,9 @@ namespace Ets2SaveEditor.Core.Domain
     /// Copies a truck or trailer into another garage without touching drivers.
     /// <para>
     /// A copy is a new <c>vehicle</c>/<c>trailer</c> unit plus freshly cloned
-    /// accessory units. Definition references (such as
-    /// <c>trailer_definition</c>) are shared on purpose. The player's parallel
+    /// accessory units. A trailer definition is cloned as well: the game owns
+    /// each <c>player.trailer_defs[]</c> entry exclusively and refuses to load
+    /// a save that references one definition twice. The player's parallel
     /// arrays and the target garage arrays are updated so the game can actually
     /// see and load the new vehicle.
     /// </para>
@@ -65,7 +66,8 @@ namespace Ets2SaveEditor.Core.Domain
         /// <summary>
         /// Copies one trailer into <paramref name="target"/>. The original stays
         /// where it is; the copy has a new id, new accessories and a new plate.
-        /// The trailer definition is shared, not cloned.
+        /// The trailer definition is cloned too, because player.trailer_defs[]
+        /// entries must be owned by exactly one trailer.
         /// </summary>
         /// <param name="doc">Document containing both units.</param>
         /// <param name="source">Trailer to copy.</param>
@@ -90,20 +92,18 @@ namespace Ets2SaveEditor.Core.Domain
             AssignUniqueLicensePlate(doc, clone);
             string utilizationLogId = CreateTrailerUtilizationLog(doc);
 
-            string definition = string.Empty;
-            var definitionAttribute = sourceUnit.GetAttribute("trailer_definition");
-            if (definitionAttribute != null)
-            {
-                definition = definitionAttribute.Value.AsReferenceId();
-            }
+            // trailer_def 必须由副本独占：原 def 仍被原挂车和 player.trailer_defs
+            // 引用，复用会造成游戏报 "already owned by something else"。
+            string definitionId = CloneTrailerDefinition(doc, sourceUnit);
+            clone.SetScalar("trailer_definition", new ReferenceValue(definitionId));
 
-            // 主单元最后取 id：配件/日志已经加入索引，避免与它们撞号。
+            // 主单元最后取 id：配件/日志/定义已经加入索引，避免与它们撞号。
             clone.Id = NamelessId.Next(doc);
             doc.AddUnit(clone);
 
             AppendReference(player, "trailers", clone.Id);
             AppendReference(player, "trailer_utilization_logs", utilizationLogId);
-            AppendReference(player, "trailer_defs", definition);
+            AppendReference(player, "trailer_defs", definitionId);
 
             var parked = targetUnit.GetArrayItems("trailers");
             parked.Add(new ReferenceValue(clone.Id));
@@ -141,17 +141,45 @@ namespace Ets2SaveEditor.Core.Domain
         }
 
         /// <summary>
-        /// Finds an empty parking slot. The game keeps five fixed slots; unused
-        /// ones hold the literal reference <c>null</c>.
+        /// Finds an empty parking slot. Only slots the garage status actually
+        /// enables are considered; unused slots hold the literal reference
+        /// <c>null</c>.
         /// </summary>
         private static int FindFreeVehicleSlot(SiiUnit garage)
         {
             var slots = RequireArray(garage, "vehicles");
-            for (int i = 0; i < slots.Count; i++)
+            int capacity = GetVehicleCapacity(garage, slots.Count);
+            int limit = capacity < slots.Count ? capacity : slots.Count;
+
+            for (int i = 0; i < limit; i++)
             {
                 if (string.IsNullOrEmpty(slots[i].AsReferenceId())) return i;
             }
-            throw new InvalidOperationException("The target garage has no free vehicle slot.");
+
+            throw new InvalidOperationException(
+                "车库已满（最多 " + capacity.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                " 辆），无法复制。");
+        }
+
+        /// <summary>
+        /// Returns the number of vehicle slots enabled by the garage status.
+        /// <para>
+        /// The mapping is the one used by the community save editors:
+        /// 0 = unusable, 2 = three slots, 3 = five slots, 6 = one slot.
+        /// Unknown statuses fall back to the number of slots in the save.
+        /// </para>
+        /// </summary>
+        private static int GetVehicleCapacity(SiiUnit garage, int slotCount)
+        {
+            long status = garage.GetLong("status");
+            switch (status)
+            {
+                case 0: return 0;
+                case 2: return 3;
+                case 3: return 5;
+                case 6: return 1;
+                default: return slotCount;
+            }
         }
 
         /// <summary>Returns the items of an array that must already exist.</summary>
@@ -308,6 +336,33 @@ namespace Ets2SaveEditor.Core.Domain
             if (c >= 'a' && c <= 'z') return (char)('a' + ((c - 'a' + delta) % 26));
             if (c >= 'A' && c <= 'Z') return (char)('A' + ((c - 'A' + delta) % 26));
             return c;
+        }
+
+        /// <summary>
+        /// Clones the trailer definition unit so the copy gets its own
+        /// exclusively owned <c>player.trailer_defs[]</c> entry.
+        /// </summary>
+        private static string CloneTrailerDefinition(SiiDocument doc, SiiUnit trailer)
+        {
+            var attribute = trailer.GetAttribute("trailer_definition");
+            string sourceId = attribute != null ? attribute.Value.AsReferenceId() : string.Empty;
+
+            if (string.IsNullOrEmpty(sourceId))
+            {
+                throw new InvalidOperationException("挂车缺少 trailer_definition，无法安全复制。");
+            }
+
+            var source = doc.GetUnitById(sourceId);
+            if (source == null || source.Type != "trailer_def")
+            {
+                throw new InvalidOperationException(
+                    "找不到挂车定义单元 " + sourceId + "，无法安全复制。");
+            }
+
+            var clone = source.CloneUnit();
+            clone.Id = NamelessId.Next(doc);
+            doc.AddUnit(clone);
+            return clone.Id;
         }
 
         /// <summary>Creates an empty profit log for a copied truck.</summary>
