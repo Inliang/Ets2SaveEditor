@@ -4935,6 +4935,26 @@ namespace Ets2SaveEditor.Tests
             return false;
         }
 
+        /// <summary>Counts the duplicated non-empty license plates of the whole document.</summary>
+        private static int CountDuplicatePlates(SiiDocument doc)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var duplicates = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != "vehicle" && unit.Type != "trailer") continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate)) continue;
+
+                if (!seen.Add(plate)) duplicates.Add(plate);
+            }
+
+            return duplicates.Count;
+        }
+
         /// <summary>Counts the license plates whose markup was broken by the editor.</summary>
         private static int CountBrokenPlates(SiiDocument doc)
         {
@@ -5432,6 +5452,15 @@ namespace Ets2SaveEditor.Tests
             var player = sf.Document.GetFirstByType("player");
             int myVehiclesBefore = IdsOf(player, "my_vehicles").Count;
             int trailerDefsBefore = IdsOf(player, "trailer_defs").Count;
+            int trucksBefore = IdsOf(player, "trucks").Count;
+            int trailersBefore = IdsOf(player, "trailers").Count;
+            int wrappersBefore = sf.Document.GetUnitsByType("player_vehicles").Count;
+            int duplicatesBefore = CountDuplicatePlates(sf.Document);
+
+            // 崩溃快照是冻结的：这些数字是它的已知状态，用来确认修复没有动结构。
+            Check(trucksBefore == 23 && trailersBefore == 17 && myVehiclesBefore == 3 &&
+                  wrappersBefore == 4 && trailerDefsBefore == 17,
+                  "崩溃样本的已知结构（23 车 / 17 挂 / my_vehicles 3 / 包装 4 / defs 17）");
 
             int brokenBefore = CountBrokenPlates(sf.Document);
             int emptyBefore = CountEmptyOwnedPlates(sf.Document);
@@ -5456,6 +5485,14 @@ namespace Ets2SaveEditor.Tests
             }
             Check(ownedPlates.Count == ownedPlates.Distinct(StringComparer.Ordinal).Count(),
                   "修复后自有车车牌没有重号");
+            Check(CountDuplicatePlates(sf.Document) == 0 && duplicatesBefore == 0,
+                  "修复后全文档车牌没有重号（纯文本与 HTML 型 alike）");
+            Check(IdsOf(player, "trucks").Count == trucksBefore &&
+                  IdsOf(player, "trailers").Count == trailersBefore &&
+                  IdsOf(player, "my_vehicles").Count == myVehiclesBefore &&
+                  sf.Document.GetUnitsByType("player_vehicles").Count == wrappersBefore &&
+                  IdsOf(player, "trailer_defs").Count == trailerDefsBefore,
+                  "修复没有改动玩家清单、my_vehicles、包装与 trailer_defs");
             Check(!HasInvalidLicensePlate(sf.Document),
                   "修复后所有非空车牌都通过格式校验");
             Check(IdsOf(player, "my_vehicles").Count == myVehiclesBefore &&
