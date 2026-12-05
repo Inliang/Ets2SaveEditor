@@ -21,6 +21,8 @@ namespace Ets2SaveEditor.Core.Domain
     public static class FleetDuplicator
     {
         private const string AccessoriesAttribute = "accessories";
+        private const string PlayerVehiclesType = "player_vehicles";
+        private const string MyVehiclesAttribute = "my_vehicles";
 
         /// <summary>
         /// Copies one truck into <paramref name="target"/>. The original stays
@@ -52,8 +54,13 @@ namespace Ets2SaveEditor.Core.Domain
             clone.Id = NamelessId.Next(doc);
             doc.AddUnit(clone);
 
+            // 每个副本都要有自己的 player_vehicles 包装单元，否则游戏在
+            // 「迁移 / 出售 / 分配司机」等操作里取不到副本的运行时状态。
+            string wrapperId = CreatePlayerVehiclesWrapper(doc, clone.Id, null);
+
             AppendReference(player, "trucks", clone.Id);
             AppendReference(player, "truck_profit_logs", profitLogId);
+            AppendPlayerVehicle(player, wrapperId);
 
             var slots = targetUnit.GetArrayItems("vehicles");
             slots[slot] = new ReferenceValue(clone.Id);
@@ -102,9 +109,14 @@ namespace Ets2SaveEditor.Core.Domain
             clone.Id = NamelessId.Next(doc);
             doc.AddUnit(clone);
 
+            // 挂车同样需要一个 player_vehicles 包装单元；vehicle 字段留空，
+            // 避免一个包装单元同时指向两辆车。
+            string wrapperId = CreatePlayerVehiclesWrapper(doc, null, clone.Id);
+
             AppendReference(player, "trailers", clone.Id);
             AppendReference(player, "trailer_utilization_logs", utilizationLogId);
             AppendReference(player, "trailer_defs", definitionId);
+            AppendPlayerVehicle(player, wrapperId);
 
             var parked = targetUnit.GetArrayItems("trailers");
             parked.Add(new ReferenceValue(clone.Id));
@@ -208,6 +220,66 @@ namespace Ets2SaveEditor.Core.Domain
             var items = RequireArray(player, name);
             items.Add(new ReferenceValue(id));
             player.SetArrayItems(name, items);
+        }
+
+        /// <summary>Appends one player_vehicles wrapper id to player.my_vehicles[].</summary>
+        private static void AppendPlayerVehicle(SiiUnit player, string wrapperId)
+        {
+            var items = player.GetArrayItems(MyVehiclesAttribute);
+            items.Add(new ReferenceValue(wrapperId));
+            player.SetArrayItems(MyVehiclesAttribute, items);
+        }
+
+        /// <summary>
+        /// Creates a <c>player_vehicles</c> wrapper unit for a copied vehicle
+        /// or trailer. The field set mirrors a real save: the placement is the
+        /// game's zero placement, the city/country are <c>null</c> and the
+        /// trailer side starts empty.
+        /// </summary>
+        /// <param name="doc">Document the wrapper is added to.</param>
+        /// <param name="vehicleId">Truck the wrapper points at, or null.</param>
+        /// <param name="trailerId">Trailer the wrapper points at, or null.</param>
+        /// <returns>The id of the new wrapper unit.</returns>
+        private static string CreatePlayerVehiclesWrapper(SiiDocument doc, string vehicleId, string trailerId)
+        {
+            var unit = new SiiUnit(PlayerVehiclesType, NamelessId.Next(doc));
+
+            unit.SetScalar("vehicle", new ReferenceValue(string.IsNullOrEmpty(vehicleId) ? "null" : vehicleId));
+            unit.SetAttribute("stored_vehicle_placement", CreateZeroPlacement());
+            unit.SetScalar("stored_vehicle_city", new ReferenceValue("null"));
+            unit.SetScalar("stored_vehicle_country", new ReferenceValue("null"));
+            unit.SetScalar("trailer", new ReferenceValue(string.IsNullOrEmpty(trailerId) ? "null" : trailerId));
+            unit.SetArrayItems("stored_trailer_placements", new List<SiiValue>());
+            unit.SetScalar("stored_trailer_attached", false);
+
+            doc.AddUnit(unit);
+            return unit.Id;
+        }
+
+        /// <summary>
+        /// Builds the game's zero placement <c>(0, 0, 0) (1; 0, 0, 0)</c>: the
+        /// position plus the identity rotation quaternion.
+        /// </summary>
+        private static VectorValue CreateZeroPlacement()
+        {
+            var placement = new VectorValue(new List<SiiValue>
+            {
+                new IntValue(0),
+                new IntValue(0),
+                new IntValue(0)
+            });
+
+            var rotation = new VectorValue(new List<SiiValue>
+            {
+                new IntValue(1),
+                new IntValue(0),
+                new IntValue(0),
+                new IntValue(0)
+            })
+            { FirstSeparator = "; " };
+
+            placement.Rotation = rotation;
+            return placement;
         }
 
         /// <summary>

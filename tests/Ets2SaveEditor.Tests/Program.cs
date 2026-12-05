@@ -4549,6 +4549,13 @@ namespace Ets2SaveEditor.Tests
                 return result;
             }
 
+            // 读取一个引用字段；存档里的空引用是字面量 null，这里归一成空串。
+            string RefOf(SiiUnit? unit, string name)
+            {
+                var attribute = unit?.GetAttribute(name);
+                return attribute == null ? string.Empty : attribute.Value.AsReferenceId();
+            }
+
             string sample =
                 "SiiNunit\n{\n" +
                 "garage : garage.alpha {\n" +
@@ -4704,6 +4711,38 @@ namespace Ets2SaveEditor.Tests
                                  sf.Document.GetUnitById(trailerDefId)?.Type == "trailer_def";
             Check(trailerDefsOk, "trailer_defs 追加两个全新独占定义，无重复引用");
 
+            // ---- player_vehicles 包装单元（新增策略：每个副本一个 wrapper）----
+            var wrappers = sf.Document.GetUnitsByType("player_vehicles");
+            var myVehicles = Ids(player, "my_vehicles");
+            Check(myVehicles.Count == 4 && wrappers.Count == 4 &&
+                  myVehicles.All(id => sf.Document.GetUnitById(id) != null),
+                  "player.my_vehicles 与 player_vehicles 单元各新增一个包装");
+
+            var wrapperVehicles = wrappers.Select(w => RefOf(w, "vehicle"))
+                                          .Where(id => !string.IsNullOrEmpty(id)).ToList();
+            var wrapperTrailers = wrappers.Select(w => RefOf(w, "trailer"))
+                                          .Where(id => !string.IsNullOrEmpty(id)).ToList();
+            Check(wrapperVehicles.Count == wrapperVehicles.Distinct(StringComparer.Ordinal).Count() &&
+                  wrapperTrailers.Count == wrapperTrailers.Distinct(StringComparer.Ordinal).Count(),
+                  "我们新建的 wrapper 之间不重复引用同一车/挂车");
+            Check(wrapperVehicles.Contains(truckCopy1.Unit.Id) &&
+                  wrapperVehicles.Contains(truckCopy2.Unit.Id) &&
+                  wrapperTrailers.Contains(trailerCopy1.Unit.Id) &&
+                  wrapperTrailers.Contains(trailerCopy2.Unit.Id),
+                  "每个副本车/挂车都有 wrapper 指向它");
+
+            bool wrapperFieldsOk = wrappers.All(w =>
+                w.GetAttribute("vehicle") != null &&
+                w.GetAttribute("stored_vehicle_placement") != null &&
+                w.GetAttribute("stored_vehicle_city") != null &&
+                w.GetAttribute("stored_vehicle_country") != null &&
+                w.GetAttribute("trailer") != null &&
+                w.GetAttribute("stored_trailer_placements") != null &&
+                w.GetAttribute("stored_trailer_attached") != null &&
+                w.GetAttribute("stored_vehicle_placement").Value.ToSiiString() == "(0, 0, 0) (1; 0, 0, 0)" &&
+                w.GetArrayItems("stored_trailer_placements").Count == 0);
+            Check(wrapperFieldsOk, "wrapper 七个字段齐全且 placement 为零值形式");
+
             bool profitLogOk = profitLogs.All(id =>
             {
                 var log = sf.Document.GetUnitById(id);
@@ -4787,6 +4826,21 @@ namespace Ets2SaveEditor.Tests
                   trailerDefs2.Contains(clonedDefId2) &&
                   clonedDefId != clonedDefId2,
                   "重载后 trailer_defs 无重复且包含两个新定义");
+
+            var wrappers2 = sf2.Document.GetUnitsByType("player_vehicles");
+            var myVehicles2 = Ids(player2, "my_vehicles");
+            var wrapperVehicles2 = wrappers2.Select(w => RefOf(w, "vehicle"))
+                                            .Where(id => !string.IsNullOrEmpty(id)).ToList();
+            var wrapperTrailers2 = wrappers2.Select(w => RefOf(w, "trailer"))
+                                            .Where(id => !string.IsNullOrEmpty(id)).ToList();
+            bool wrappersPersisted = myVehicles2.Count == 4 && wrappers2.Count == 4 &&
+                                      wrapperVehicles2.Contains(truckCopy1.Unit.Id) &&
+                                      wrapperVehicles2.Contains(truckCopy2.Unit.Id) &&
+                                      wrapperTrailers2.Contains(trailerCopy1.Unit.Id) &&
+                                      wrapperTrailers2.Contains(trailerCopy2.Unit.Id) &&
+                                      wrappers2.All(w => w.GetAttribute("stored_vehicle_placement") != null &&
+                                                         w.GetAttribute("stored_trailer_attached") != null);
+            Check(wrappersPersisted, "重载后 my_vehicles 计数正确且 wrapper 指向副本");
             Check(Ids(alpha2.Unit, "vehicles").Contains(truckId) &&
                   Ids(alpha2.Unit, "trailers").Contains(trailerId) &&
                   beta2.Unit.GetArrayItems("vehicles").Count == 5 &&
@@ -4887,7 +4941,27 @@ namespace Ets2SaveEditor.Tests
                 return result;
             }
 
+            // 读取一个引用字段；存档里的空引用是字面量 null，这里归一成空串。
+            string RefOf(SiiUnit? unit, string name)
+            {
+                var attribute = unit?.GetAttribute(name);
+                return attribute == null ? string.Empty : attribute.Value.AsReferenceId();
+            }
+
             bool Unique(List<string> ids) => ids.Count == ids.Distinct(StringComparer.Ordinal).Count();
+
+            // 司机相关字段的快照：复制车辆/挂车时必须完全不变。
+            string DriverSnapshot(SiiDocument doc)
+            {
+                var parts = new List<string>();
+                foreach (var driver in doc.GetUnitsByType("driver_ai"))
+                {
+                    parts.Add(driver.Id + ":" + driver.GetString("assigned_truck") + ":" +
+                              driver.GetString("assigned_trailer"));
+                }
+                parts.Sort(StringComparer.Ordinal);
+                return string.Join("|", parts);
+            }
 
             string dir = CreateTempDir("fleet_real");
             string slotDirectory = Path.GetDirectoryName(RealSavePath) ?? string.Empty;
@@ -4921,6 +4995,8 @@ namespace Ets2SaveEditor.Tests
 
             var player = sf.Document.GetFirstByType("player");
             var defsBefore = Ids(player, "trailer_defs");
+            int myVehiclesBefore = Ids(player, "my_vehicles").Count;
+            string driverSnapshot = DriverSnapshot(sf.Document);
             Check(Unique(defsBefore), "干净存档原 trailer_defs 无重复");
 
             Garage? sourceGarage = null;
@@ -4972,6 +5048,43 @@ namespace Ets2SaveEditor.Tests
             Check(copy.Unit.GetReference("trailer_definition") == newDefId,
                   "副本挂车的 trailer_definition 指向新 def");
 
+            // ---- 再复制一辆车：wrapper 链与司机字段都必须正确 ----
+            Garage? vehicleGarage = null;
+            Vehicle? sourceTruck = null;
+            foreach (var garage in sf.GetGarages())
+            {
+                if (garage.VehicleCapacity <= garage.VehicleCount) continue;
+
+                foreach (string vehicleId in garage.Vehicles)
+                {
+                    var unit = sf.Document.GetUnitById(vehicleId);
+                    if (unit == null) continue;
+
+                    vehicleGarage = garage;
+                    sourceTruck = new Vehicle(unit, sf.Document);
+                    break;
+                }
+
+                if (sourceTruck != null) break;
+            }
+
+            Vehicle? truckCopy = null;
+            if (vehicleGarage != null && sourceTruck != null)
+            {
+                truckCopy = FleetDuplicator.DuplicateVehicle(sf.Document, sourceTruck, vehicleGarage);
+            }
+
+            var wrappersAfter = sf.Document.GetUnitsByType("player_vehicles");
+            bool truckWrapperOk = truckCopy != null &&
+                                  Ids(player, "my_vehicles").Count == myVehiclesBefore + 2 &&
+                                  wrappersAfter.Any(w => RefOf(w, "vehicle") == truckCopy.Unit.Id) &&
+                                  wrappersAfter.Any(w => RefOf(w, "trailer") == copy.Unit.Id) &&
+                                  wrappersAfter.Count(w => RefOf(w, "vehicle") == truckCopy.Unit.Id) == 1 &&
+                                  wrappersAfter.Count(w => RefOf(w, "trailer") == copy.Unit.Id) == 1;
+            Check(truckWrapperOk, "真实存档复制后每个副本都有且仅有一个 wrapper");
+            Check(DriverSnapshot(sf.Document) == driverSnapshot,
+                  "真实存档复制后 driver_ai 的 assigned_truck/assigned_trailer 未变");
+
             string outPath = Path.Combine(dir, "fleet_real.out.sii");
             sf.Save(outPath, false);
 
@@ -5007,6 +5120,23 @@ namespace Ets2SaveEditor.Tests
                   referencedDefinitions.Count == trailers2.Count &&
                   referencedDefinitions.All(id => !string.IsNullOrEmpty(id)),
                   "重载后每辆挂车的定义引用互不重复");
+
+            var wrappersAfterReload = sf2.Document.GetUnitsByType("player_vehicles");
+            bool wrappersPersisted = Ids(player2, "my_vehicles").Count == myVehiclesBefore + 2 &&
+                                     wrappersAfterReload.Any(w => RefOf(w, "trailer") == copy.Unit.Id) &&
+                                     (truckCopy == null ||
+                                      wrappersAfterReload.Any(w => RefOf(w, "vehicle") == truckCopy.Unit.Id)) &&
+                                     wrappersAfterReload.All(w =>
+                                         w.GetAttribute("vehicle") != null &&
+                                         w.GetAttribute("stored_vehicle_placement") != null &&
+                                         w.GetAttribute("stored_vehicle_city") != null &&
+                                         w.GetAttribute("stored_vehicle_country") != null &&
+                                         w.GetAttribute("trailer") != null &&
+                                         w.GetAttribute("stored_trailer_placements") != null &&
+                                         w.GetAttribute("stored_trailer_attached") != null);
+            Check(wrappersPersisted, "重载后 my_vehicles 计数与 wrapper 字段完整");
+            Check(DriverSnapshot(sf2.Document) == driverSnapshot,
+                  "重载后 driver_ai 的 assigned_truck/assigned_trailer 仍未变");
 
             Console.WriteLine($"[fleet-real] trailers={trailers2.Count} trailerDefs={defs2.Count} " +
                               $"newDef={newDefId}");
