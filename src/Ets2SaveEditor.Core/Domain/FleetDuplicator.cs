@@ -358,10 +358,14 @@ namespace Ets2SaveEditor.Core.Domain
             }
             used.Add(current);
 
+            // 只改可见文字里的一个字母/数字：标签（含 <img> 底图与属性）与
+            // |国家码 逐字节不变。候选与 used 集合都是完整车牌字符串，
+            // 因此唯一性判断对 HTML 型车牌同样有效。
             string mutated = LicensePlateRules.MutateVisibleText(current, plate => used.Contains(plate));
             if (mutated == null)
             {
-                // 纯图片车牌没有可改的可见文字：保持原样，但必须是合法格式。
+                // 纯图片车牌（完全没有可见文字）无法改写：与权威实现一致保持原样，
+                // 代价是副本与源车同牌（真实存档里不存在这种格式），但格式必须合法。
                 if (!LicensePlateRules.IsValidLicensePlate(current))
                 {
                     throw new InvalidOperationException("车牌格式不合法，无法复制这辆车。");

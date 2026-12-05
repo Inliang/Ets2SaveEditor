@@ -5547,6 +5547,84 @@ namespace Ets2SaveEditor.Tests
             string taken = LicensePlateRules.MutateVisibleText(luxembourg, plate => true);
             Check(taken == null, "所有候选都被占用时返回 null（不写坏车牌）");
 
+            // 纯图片车牌（没有可见文字）无法改写：与权威实现一致，保持原样。
+            const string imageOnly = "<offset hshift=5 vshift=-5><img src=/material/ui/lp/france/57.mat color=FFFFFFFF width=16 height=34>|france";
+            Check(LicensePlateRules.MutateVisibleText(imageOnly, plate => false) == null &&
+                  LicensePlateRules.IsValidLicensePlate(imageOnly),
+                  "纯图片车牌保持原样且格式合法");
+
+            failures += TestPlateCopyKeepsMarkup();
+
+            return failures;
+        }
+
+        /// <summary>
+        /// 复制路径必须原样保留 HTML 车牌的 markup（只有可见文字允许变化）。
+        /// </summary>
+        private static int TestPlateCopyKeepsMarkup()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[plate-guard] " + label);
+                if (!ok) failures++;
+            }
+
+            const string luxembourg =
+                "<align right=148><font xscale=1.15 yscale=1.15>TA 6366</font></align>|luxembourg";
+            const string france =
+                "AN-476-XG.<offset hshift=5 vshift=-5><img src=/material/ui/lp/france/57.mat color=FFFFFFFF width=16 height=34>|france";
+
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.g1 {\n" +
+                " vehicles: 2\n vehicles[0]: null\n vehicles[1]: null\n" +
+                " drivers: 0\n trailers: 0\n status: 3\n" +
+                " profit_log: null\n productivity: 0\n}\n" +
+                "vehicle : _nameless.1.0001.0001 {\n" +
+                " license_plate: \"" + luxembourg + "\"\n license_plate_type: truck\n" +
+                " accessories: 0\n}\n" +
+                "vehicle : _nameless.1.0001.0002 {\n" +
+                " license_plate: \"" + france + "\"\n license_plate_type: truck\n" +
+                " accessories: 0\n}\n" +
+                "player : _nameless.1.0003.0001 {\n" +
+                " trucks: 2\n" +
+                " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
+                " truck_profit_logs: 2\n" +
+                " truck_profit_logs[0]: _nameless.1.0004.0001\n truck_profit_logs[1]: _nameless.1.0004.0002\n" +
+                " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
+                " my_vehicles: 0\n drivers: 0\n}\n" +
+                "profit_log : _nameless.1.0004.0001 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "profit_log : _nameless.1.0004.0002 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "}\n";
+
+            var doc = SiiParser.Parse(sample, BuiltInSiiSchema.Instance);
+            var garage = new Garage(doc.GetUnitById("garage.g1"));
+
+            var luxCopy = FleetDuplicator.DuplicateVehicle(
+                doc, new Vehicle(doc.GetUnitById("_nameless.1.0001.0001"), doc), garage);
+            var fraCopy = FleetDuplicator.DuplicateVehicle(
+                doc, new Vehicle(doc.GetUnitById("_nameless.1.0001.0002"), doc), garage);
+
+            string luxPlate = luxCopy.Unit.GetString("license_plate");
+            string fraPlate = fraCopy.Unit.GetString("license_plate");
+
+            Check(luxPlate.Contains("<align right=148>") && luxPlate.Contains("</font></align>|luxembourg") &&
+                  MarkupOf(luxPlate) == MarkupOf(luxembourg) &&
+                  LicensePlateRules.GetVisibleText(luxPlate) != LicensePlateRules.GetVisibleText(luxembourg),
+                  "复制路径保留卢森堡型车牌的完整 markup");
+            Check(fraPlate.Contains("<img src=/material/ui/lp/france/57.mat") &&
+                  fraPlate.Contains("height=34") &&
+                  MarkupOf(fraPlate) == MarkupOf(france) &&
+                  LicensePlateRules.GetVisibleText(fraPlate) != LicensePlateRules.GetVisibleText(france),
+                  "复制路径保留图片型车牌的底图与属性");
+            Check(LicensePlateRules.IsValidLicensePlate(luxPlate) &&
+                  LicensePlateRules.IsValidLicensePlate(fraPlate),
+                  "副本车牌通过格式校验");
+
             return failures;
         }
 
