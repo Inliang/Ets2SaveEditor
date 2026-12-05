@@ -108,9 +108,9 @@ namespace Ets2SaveEditor.ViewModels
             }
         }
 
-        /// <summary>为旧版工具复制出来的副本补齐游戏需要的记录。</summary>
+        /// <summary>修复旧版工具复制出来的副本车牌（被改坏的占位文本 / 空车牌）。</summary>
         [RelayCommand]
-        private void RepairCopies()
+        private void RepairPlates()
         {
             if (_sf == null)
             {
@@ -120,7 +120,7 @@ namespace Ets2SaveEditor.ViewModels
 
             try
             {
-                var report = FleetDuplicator.RepairMissingVehicleWrappers(_sf.Document);
+                var report = FleetDuplicator.RepairCopyLicensePlates(_sf.Document);
                 CopyMessage = report.Summary + "保存后生效。";
                 Refresh();
             }

@@ -2,45 +2,53 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Ets2SaveEditor.Core.Common;
 using Ets2SaveEditor.Core.Sii.Model;
 
 namespace Ets2SaveEditor.Core.Domain
 {
     /// <summary>
-    /// Result of <see cref="FleetDuplicator.RepairMissingVehicleWrappers"/>.
+    /// Result of <see cref="FleetDuplicator.RepairCopyLicensePlates"/>.
     /// </summary>
     public sealed class WrapperRepairReport
     {
-        /// <summary>Number of trucks that got a new player_vehicles wrapper.</summary>
-        public int TrucksRepaired { get; internal set; }
-
-        /// <summary>Number of trailers that got a new player_vehicles wrapper.</summary>
-        public int TrailersRepaired { get; internal set; }
-
-        /// <summary>Number of license plate placeholders that were rebuilt.</summary>
+        /// <summary>Number of license plates whose broken markup was rebuilt.</summary>
         public int LicensePlatesRepaired { get; internal set; }
+
+        /// <summary>Number of copies that got a generated license plate.</summary>
+        public int EmptyPlatesFilled { get; internal set; }
 
         /// <summary>Human-readable summary for the UI.</summary>
         public string Summary
         {
             get
             {
-                string text = "已为 " + TrucksRepaired.ToString(CultureInfo.InvariantCulture) +
-                             " 辆卡车、" + TrailersRepaired.ToString(CultureInfo.InvariantCulture) +
-                             " 辆挂车补齐游戏所需的车库记录。";
+                if (LicensePlatesRepaired == 0 && EmptyPlatesFilled == 0)
+                {
+                    return "没有发现需要修复的副本车牌。";
+                }
+
+                var sb = new StringBuilder();
                 if (LicensePlatesRepaired > 0)
                 {
-                    text += "同时修复了 " + LicensePlatesRepaired.ToString(CultureInfo.InvariantCulture) +
-                            " 个被写坏的车牌占位文本。";
+                    sb.Append("已修复 " + LicensePlatesRepaired.ToString(CultureInfo.InvariantCulture) +
+                              " 个被写坏的车牌占位文本");
                 }
-                return text;
+                if (EmptyPlatesFilled > 0)
+                {
+                    if (sb.Length > 0) sb.Append("，");
+                    sb.Append("已为 " + EmptyPlatesFilled.ToString(CultureInfo.InvariantCulture) +
+                              " 辆空车牌副本补上合法车牌");
+                }
+                return sb.ToString() + "。";
             }
         }
     }
 
     /// <summary>
-    /// Helpers for repairing copies made by older versions of the tool.
+    /// Helpers for repairing the license plates of copies made by older
+    /// versions of the tool.
     /// <para>
     /// A copy produced by the editor is a deep clone of its source, so it can be
     /// recognised by two facts: it shares the configuration of another unit
@@ -50,15 +58,22 @@ namespace Ets2SaveEditor.Core.Domain
     /// an empty plate, which no game-created vehicle has.
     /// </para>
     /// <para>
-    /// Ordinary vehicles deliberately have no player_vehicles wrapper: a real
-    /// save keeps only a handful of wrappers (the ones the game itself tracks),
-    /// so creating wrappers for every vehicle would be wrong.
+    /// 这里只处理车牌：早期版本改车牌唯一性时改到了 HTML 占位文本的标签或属性
+    /// 上（例如 &lt;/align&gt; 变成 &lt;/aligo&gt;），游戏解析车牌失败
+    /// （game.log: "Failed to decompose license plate:"），副本因此在游戏里一操作
+    /// 就崩。player_vehicles 包装与 trailer_def 都不在这里处理。
     /// </para>
     /// </summary>
     public static class FleetWrapperRepair
     {
         /// <summary>Placeholder for the readable text inside a license plate.</summary>
         private const string TextPlaceholder = "{T}";
+
+        /// <summary>
+        /// Tag names the game uses in license plate placeholders. Anything else
+        /// means the markup was corrupted by the editor's one-character mutation.
+        /// </summary>
+        private static readonly string[] KnownPlateTags = { "align", "font", "img", "offset" };
 
         /// <summary>
         /// Finds the units in <paramref name="ids"/> that look like copies made
@@ -127,6 +142,242 @@ namespace Ets2SaveEditor.Core.Domain
         }
 
         /// <summary>
+        /// Gives every copy with an empty license plate a legal, unique plate.
+        /// <para>
+        /// 经销商库存车没有车牌；旧版工具复制它们时会产出空车牌的自有车，
+        /// 游戏解析空车牌会失败（game.log: "Failed to decompose license plate:"）。
+        /// 这里按存档里现有车牌的格式（含国家后缀）生成一个全局唯一的车牌。
+        /// </para>
+        /// </summary>
+        /// <returns>Number of plates that were filled.</returns>
+        public static int FillEmptyLicensePlates(SiiDocument doc, List<string> candidates)
+        {
+            int filled = 0;
+            if (doc == null || candidates == null || candidates.Count == 0) return filled;
+
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != Constants.VehicleType && unit.Type != Constants.TrailerType) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (!string.IsNullOrEmpty(plate)) used.Add(plate);
+            }
+
+            string suffix = MostCommonCountrySuffix(doc);
+            string template = FindIntactPlateTemplate(doc, suffix);
+            if (string.IsNullOrEmpty(template)) template = FindPlateTemplate(doc, suffix);
+            if (string.IsNullOrEmpty(template)) template = FindPlateTemplate(doc, string.Empty);
+
+            foreach (string id in candidates)
+            {
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (!string.IsNullOrEmpty(plate)) continue;
+
+                string generated = BuildPlateFromTemplate(doc, template, suffix, used);
+                if (string.IsNullOrEmpty(generated)) continue;
+
+                unit.SetScalarPreserveStyle("license_plate", generated);
+                used.Add(generated);
+                filled++;
+            }
+
+            return filled;
+        }
+
+        /// <summary>The country suffix used by most plates of the save.</summary>
+        private static string MostCommonCountrySuffix(SiiDocument doc)
+        {
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != Constants.VehicleType && unit.Type != Constants.TrailerType) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate)) continue;
+
+                int pipe = plate.LastIndexOf('|');
+                if (pipe < 0 || pipe >= plate.Length - 1) continue;
+
+                string country = plate.Substring(pipe + 1);
+                int count;
+                counts.TryGetValue(country, out count);
+                counts[country] = count + 1;
+            }
+
+            string best = string.Empty;
+            int bestCount = 0;
+            foreach (var pair in counts)
+            {
+                if (pair.Value > bestCount)
+                {
+                    bestCount = pair.Value;
+                    best = pair.Key;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// Finds a plate whose markup is intact (its masked template matches the
+        /// most common one of its family), so a new plate never inherits broken
+        /// markup.
+        /// </summary>
+        private static string FindIntactPlateTemplate(SiiDocument doc, string suffix)
+        {
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != Constants.VehicleType && unit.Type != Constants.TrailerType) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate)) continue;
+
+                int pipe = plate.LastIndexOf('|');
+                string country = pipe >= 0 ? plate.Substring(pipe + 1) : string.Empty;
+                if (!string.Equals(country, suffix, StringComparison.OrdinalIgnoreCase)) continue;
+
+                int bodyPipe = plate.IndexOf('|');
+                string body = bodyPipe >= 0 ? plate.Substring(0, bodyPipe) : plate;
+                if (!IsPlateMarkupIntact(body)) continue;
+
+                return plate;
+            }
+            return string.Empty;
+        }
+
+        /// <summary>Finds any plate that carries the given country suffix.</summary>
+        private static string FindPlateTemplate(SiiDocument doc, string suffix)
+        {
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != Constants.VehicleType && unit.Type != Constants.TrailerType) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate)) continue;
+
+                int pipe = plate.LastIndexOf('|');
+                string country = pipe >= 0 ? plate.Substring(pipe + 1) : string.Empty;
+                if (!string.Equals(country, suffix, StringComparison.OrdinalIgnoreCase)) continue;
+
+                return plate;
+            }
+            return string.Empty;
+        }
+
+        /// <summary>Builds a unique plate from an existing template.</summary>
+        private static string BuildPlateFromTemplate(SiiDocument doc, string template, string country, HashSet<string> used)
+        {
+            string body;
+            string canonical = string.Empty;
+            string text = string.Empty;
+
+            if (!string.IsNullOrEmpty(template))
+            {
+                int pipe = template.IndexOf('|');
+                body = pipe >= 0 ? template.Substring(0, pipe) : template;
+
+                // 用同族里最常见的模板，避免把被改坏的标记继承给新车牌。
+                canonical = CanonicalTemplate(doc, body, country);
+                text = ExtractVisibleText(body);
+            }
+            else
+            {
+                body = "ETS 000AA";
+            }
+
+            string suffix = string.IsNullOrEmpty(country) ? string.Empty : "|" + country;
+
+            if (body.IndexOf('<') >= 0)
+            {
+                if (string.IsNullOrEmpty(text))
+                {
+                    // 图片车牌没有可改文字，只能换成普通文本车牌。
+                    body = "ETS 000AA";
+                }
+                else
+                {
+                    // HTML 车牌只改可见文字：改标签会写坏标记。
+                    string mutated = MutateText(text, used, suffix);
+                    if (mutated == null) return string.Empty;
+
+                    string candidate = ApplyTextToTemplate(canonical, mutated) + suffix;
+                    if (!used.Contains(candidate)) return candidate;
+
+                    for (int n = 1; ; n++)
+                    {
+                        string numbered = text + n.ToString(CultureInfo.InvariantCulture);
+                        candidate = ApplyTextToTemplate(canonical, numbered) + suffix;
+                        if (!used.Contains(candidate)) return candidate;
+                    }
+                }
+            }
+
+            for (int delta = 1; delta < 36; delta++)
+            {
+                int pos = LastAlphanumericIndex(body);
+                if (pos < 0) break;
+
+                char original = body[pos];
+                char candidateChar = MutateChar(original, delta);
+                if (candidateChar == original) continue;
+
+                string candidateBody = body.Substring(0, pos) + candidateChar + body.Substring(pos + 1);
+                string plate = candidateBody + suffix;
+                if (!used.Contains(plate)) return plate;
+            }
+
+            for (int n = 1; ; n++)
+            {
+                string plate = body + n.ToString(CultureInfo.InvariantCulture) + suffix;
+                if (!used.Contains(plate)) return plate;
+            }
+        }
+
+        /// <summary>
+        /// The markup template used by most plates of the same family
+        /// (country + length + tag count), ignoring the given template itself.
+        /// </summary>
+        private static string CanonicalTemplate(SiiDocument doc, string body, string country)
+        {
+            string probe = body + (string.IsNullOrEmpty(country) ? string.Empty : "|" + country);
+            string key = PlateFamilyKey(probe);
+
+            var family = new List<string>();
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != Constants.VehicleType && unit.Type != Constants.TrailerType) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate)) continue;
+                if (!string.Equals(PlateFamilyKey(plate), key, StringComparison.Ordinal)) continue;
+
+                int bodyPipe = plate.IndexOf('|');
+                string plateBody = bodyPipe >= 0 ? plate.Substring(0, bodyPipe) : plate;
+                if (!IsPlateMarkupIntact(plateBody)) continue; // 只用完好的模板做参照
+
+                family.Add(plate);
+            }
+
+            var withoutSelf = new List<string>();
+            foreach (string plate in family)
+            {
+                if (!string.Equals(plate, probe, StringComparison.Ordinal)) withoutSelf.Add(plate);
+            }
+
+            string canonical = MostFrequentMaskedTemplate(withoutSelf);
+            if (string.IsNullOrEmpty(canonical)) canonical = MostFrequentMaskedTemplate(family);
+            return canonical;
+        }
+
+        /// <summary>
         /// Rebuilds license plates whose HTML placeholder markup was broken by
         /// the editor's one-character plate mutation (e.g. <c>&lt;/align&gt;</c>
         /// turned into <c>&lt;/aligo&gt;</c>). The game fails to parse such a
@@ -175,14 +426,21 @@ namespace Ets2SaveEditor.Core.Domain
                 List<string> family;
                 if (!families.TryGetValue(key, out family) || family.Count == 0) continue;
 
-                string canonical = MostFrequentMaskedTemplate(family);
+                // 统计时排除候选自身：否则「只有它坏掉」的族会把自己当成标准模板。
+                var familyWithoutSelf = new List<string>();
+                foreach (string other in family)
+                {
+                    if (!string.Equals(other, plate, StringComparison.Ordinal)) familyWithoutSelf.Add(other);
+                }
+                string canonical = MostFrequentMaskedTemplate(familyWithoutSelf);
+                if (string.IsNullOrEmpty(canonical)) canonical = MostFrequentMaskedTemplate(family);
                 if (string.IsNullOrEmpty(canonical)) continue;
 
                 int pipe = plate.IndexOf('|');
                 string body = pipe >= 0 ? plate.Substring(0, pipe) : plate;
                 string suffix = pipe >= 0 ? plate.Substring(pipe) : string.Empty;
 
-                if (MaskPlateBody(body) == canonical) continue; // 车牌本身是好的
+                if (IsPlateMarkupIntact(body) && MaskPlateBody(body) == canonical) continue; // 车牌本身是好的
 
                 string text = ExtractVisibleText(body);
                 if (string.IsNullOrEmpty(text)) continue; // 图片车牌没有可改文字
@@ -203,6 +461,35 @@ namespace Ets2SaveEditor.Core.Domain
             }
 
             return repaired;
+        }
+
+        /// <summary>
+        /// Whether the HTML markup of a license plate is intact.
+        /// <para>
+        /// 游戏的占位车牌只用 align / font / img / offset 这几个标签；被改坏的
+        /// 标记（例如 &lt;/align&gt; 被改成 &lt;/aligo&gt;）会出现未知标签名。
+        /// </para>
+        /// </summary>
+        public static bool IsPlateMarkupIntact(string body)
+        {
+            if (string.IsNullOrEmpty(body) || body.IndexOf('<') < 0) return true;
+
+            foreach (Match match in Regex.Matches(body, "</?([A-Za-z_][A-Za-z0-9_]*)"))
+            {
+                string name = match.Groups[1].Value;
+                bool known = false;
+                foreach (string tag in KnownPlateTags)
+                {
+                    if (string.Equals(name, tag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known) return false;
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -398,8 +685,20 @@ namespace Ets2SaveEditor.Core.Domain
                 if (c == '<') tags++;
             }
 
+            // 图片地址不会被改坏（改写只发生在最后一个字母/数字），把它算进
+            // 分组键可以避免「图片车牌」和「文字车牌」混成同一族。
+            string image = string.Empty;
+            int src = body.IndexOf("src=", StringComparison.Ordinal);
+            if (src >= 0)
+            {
+                int start = src + 4;
+                int end = body.IndexOf(' ', start);
+                if (end < 0) end = body.IndexOf('>', start);
+                if (end > start) image = body.Substring(start, end - start);
+            }
+
             return country + "|" + body.Length.ToString(CultureInfo.InvariantCulture) +
-                   "|" + tags.ToString(CultureInfo.InvariantCulture);
+                   "|" + tags.ToString(CultureInfo.InvariantCulture) + "|" + image;
         }
 
         /// <summary>Returns the masked template that most plates of a family use.</summary>

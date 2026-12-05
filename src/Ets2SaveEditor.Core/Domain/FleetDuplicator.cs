@@ -21,8 +21,6 @@ namespace Ets2SaveEditor.Core.Domain
     public static class FleetDuplicator
     {
         private const string AccessoriesAttribute = "accessories";
-        private const string PlayerVehiclesType = "player_vehicles";
-        private const string MyVehiclesAttribute = "my_vehicles";
 
         /// <summary>
         /// Copies one truck into <paramref name="target"/>. The original stays
@@ -44,6 +42,10 @@ namespace Ets2SaveEditor.Core.Domain
             var player = RequirePlayer(doc);
             RequireParallelArrays(player, "trucks", "truck_profit_logs");
 
+            // 经销商库存车没有车牌：游戏解析空车牌会失败（game.log 里
+            // "Failed to decompose license plate:"），这类车不允许复制。
+            RequireLicensePlate(sourceUnit);
+
             var clone = sourceUnit.CloneUnit();
 
             CloneAccessories(doc, clone);
@@ -54,13 +56,12 @@ namespace Ets2SaveEditor.Core.Domain
             clone.Id = NamelessId.Next(doc);
             doc.AddUnit(clone);
 
-            // 每个副本都要有自己的 player_vehicles 包装单元，否则游戏在
-            // 「迁移 / 出售 / 分配司机」等操作里取不到副本的运行时状态。
-            string wrapperId = CreatePlayerVehiclesWrapper(doc, clone.Id, null);
-
+            // 注意：这里**不**创建 player_vehicles 包装、也**不**追加
+            // player.my_vehicles[]。权威实现（truck-save-editor）明确说明：
+            // 包装是「每种车型模式（卡车/大巴/小汽车）各一个」的运行时记录，
+            // my_vehicles 恒为 3，与拥有多少辆车无关；复制车辆不会新建包装。
             AppendReference(player, "trucks", clone.Id);
             AppendReference(player, "truck_profit_logs", profitLogId);
-            AppendPlayerVehicle(player, wrapperId);
 
             var slots = targetUnit.GetArrayItems("vehicles");
             slots[slot] = new ReferenceValue(clone.Id);
@@ -73,8 +74,19 @@ namespace Ets2SaveEditor.Core.Domain
         /// <summary>
         /// Copies one trailer into <paramref name="target"/>. The original stays
         /// where it is; the copy has a new id, new accessories and a new plate.
-        /// The trailer definition is cloned too, because player.trailer_defs[]
-        /// entries must be owned by exactly one trailer.
+        /// <para>
+        /// The trailer definition is <b>shared</b>: the game registers every
+        /// trailer type once in <c>player.trailer_defs[]</c>, and all trailers of
+        /// that type point at the same definition unit. The copy therefore keeps
+        /// the source's <c>trailer_definition</c> and <c>player.trailer_defs[]</c>
+        /// is left untouched (it must stay the same length as the number of
+        /// trailer types, not the number of trailers).
+        /// </para>
+        /// <para>
+        /// 这正是 v0.0.18 存档损坏的真正原因：当时把同一个 def id 第二次追加进
+        /// trailer_defs，游戏判定「该 unit 已被别人占用」而拒绝加载存档。
+        /// 现在完全不动 trailer_defs，自然不会出现重复引用。
+        /// </para>
         /// </summary>
         /// <param name="doc">Document containing both units.</param>
         /// <param name="source">Trailer to copy.</param>
@@ -87,16 +99,15 @@ namespace Ets2SaveEditor.Core.Domain
             var sourceUnit = RequireSourceUnit(doc, source.Unit, Constants.TrailerType);
             var targetUnit = RequireTargetUnit(target);
             RequireArray(targetUnit, "trailers");
+            EnsureTrailerCapacity(targetUnit);
 
-            // The three player arrays are indexed in parallel; all must already
-            // have the same length and all grow by exactly one.
+            // trailers 与 trailer_utilization_logs 一一对应（每辆挂车一条用量记录），
+            // 两者等长并同时 +1；trailer_defs 不是平行数组，完全不碰。
             var player = RequirePlayer(doc);
-            RequireParallelArrays(player, "trailers", "trailer_utilization_logs", "trailer_defs");
+            RequireParallelArrays(player, "trailers", "trailer_utilization_logs");
 
-            // trailer_def 必须由副本独占：原 def 仍被原挂车和 player.trailer_defs
-            // 引用，复用会造成游戏报 "already owned by something else"。
-            // 先校验/克隆它，保证定义缺失时不会在文档里留下孤立单元。
-            string definitionId = CloneTrailerDefinition(doc, sourceUnit);
+            // trailer_def 与原挂车共享：既不克隆 def 单元，也不追加 trailer_defs。
+            string definitionId = RequireSharedTrailerDefinition(sourceUnit);
 
             var clone = sourceUnit.CloneUnit();
             clone.SetScalar("trailer_definition", new ReferenceValue(definitionId));
@@ -105,18 +116,12 @@ namespace Ets2SaveEditor.Core.Domain
             AssignUniqueLicensePlate(doc, clone);
             string utilizationLogId = CreateTrailerUtilizationLog(doc);
 
-            // 主单元最后取 id：配件/日志/定义已经加入索引，避免与它们撞号。
+            // 主单元最后取 id：配件/日志已经加入索引，避免与它们撞号。
             clone.Id = NamelessId.Next(doc);
             doc.AddUnit(clone);
 
-            // 挂车同样需要一个 player_vehicles 包装单元；vehicle 字段留空，
-            // 避免一个包装单元同时指向两辆车。
-            string wrapperId = CreatePlayerVehiclesWrapper(doc, null, clone.Id);
-
             AppendReference(player, "trailers", clone.Id);
             AppendReference(player, "trailer_utilization_logs", utilizationLogId);
-            AppendReference(player, "trailer_defs", definitionId);
-            AppendPlayerVehicle(player, wrapperId);
 
             var parked = targetUnit.GetArrayItems("trailers");
             parked.Add(new ReferenceValue(clone.Id));
@@ -134,66 +139,33 @@ namespace Ets2SaveEditor.Core.Domain
         /// Only units that look like editor-made copies are repaired (same
         /// configuration as another unit plus a one-character plate difference,
         /// or an empty plate no game vehicle has). Ordinary vehicles are left
-        /// alone: a real save keeps only a handful of wrappers, so creating one
-        /// per vehicle would be wrong. Existing wrappers are never modified and
-        /// the method is idempotent.
+        /// alone.
         /// </para>
         /// </summary>
         /// <param name="doc">Document to repair.</param>
         /// <returns>What was repaired; a zero report when there was nothing to do.</returns>
-        public static WrapperRepairReport RepairMissingVehicleWrappers(SiiDocument doc)
+        public static WrapperRepairReport RepairCopyLicensePlates(SiiDocument doc)
         {
             var report = new WrapperRepairReport();
             if (doc == null) return report;
 
             var player = doc.GetFirstByType(Constants.PlayerType);
             if (player == null) return report;
-            if (player.GetAttribute(MyVehiclesAttribute) == null) return report;
-
-            var coveredVehicles = new HashSet<string>(StringComparer.Ordinal);
-            var coveredTrailers = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var wrapper in doc.GetUnitsByType(PlayerVehiclesType))
-            {
-                string vehicleId = ReferenceId(wrapper, "vehicle");
-                if (!string.IsNullOrEmpty(vehicleId)) coveredVehicles.Add(vehicleId);
-
-                string trailerId = ReferenceId(wrapper, "trailer");
-                if (!string.IsNullOrEmpty(trailerId)) coveredTrailers.Add(trailerId);
-            }
 
             var truckCandidates = FleetWrapperRepair.DetectCopyCandidates(
-                doc, ReferenceIds(player, "trucks"), coveredVehicles, false);
+                doc, ReferenceIds(player, "trucks"), new HashSet<string>(StringComparer.Ordinal), false);
             var trailerCandidates = FleetWrapperRepair.DetectCopyCandidates(
-                doc, ReferenceIds(player, "trailers"), coveredTrailers, true);
+                doc, ReferenceIds(player, "trailers"), new HashSet<string>(StringComparer.Ordinal), true);
 
             var candidates = new List<string>();
             candidates.AddRange(truckCandidates);
             candidates.AddRange(trailerCandidates);
+
             report.LicensePlatesRepaired = FleetWrapperRepair.RepairLicensePlates(doc, candidates);
+            report.EmptyPlatesFilled = FleetWrapperRepair.FillEmptyLicensePlates(doc, candidates);
 
-            foreach (string id in truckCandidates)
-            {
-                string wrapperId = CreatePlayerVehiclesWrapper(doc, id, null);
-                AppendPlayerVehicle(player, wrapperId);
-                report.TrucksRepaired++;
-            }
-
-            foreach (string id in trailerCandidates)
-            {
-                string wrapperId = CreatePlayerVehiclesWrapper(doc, null, id);
-                AppendPlayerVehicle(player, wrapperId);
-                report.TrailersRepaired++;
-            }
-
-            if (report.TrucksRepaired > 0 || report.TrailersRepaired > 0) doc.InvalidateIndex();
+            if (report.LicensePlatesRepaired > 0 || report.EmptyPlatesFilled > 0) doc.InvalidateIndex();
             return report;
-        }
-
-        /// <summary>Reads a reference field; the game's literal null becomes an empty string.</summary>
-        private static string ReferenceId(SiiUnit unit, string name)
-        {
-            var attribute = unit.GetAttribute(name);
-            return attribute == null ? string.Empty : attribute.Value.AsReferenceId();
         }
 
         /// <summary>Reads the unit ids of an array attribute.</summary>
@@ -302,66 +274,6 @@ namespace Ets2SaveEditor.Core.Domain
             var items = RequireArray(player, name);
             items.Add(new ReferenceValue(id));
             player.SetArrayItems(name, items);
-        }
-
-        /// <summary>Appends one player_vehicles wrapper id to player.my_vehicles[].</summary>
-        private static void AppendPlayerVehicle(SiiUnit player, string wrapperId)
-        {
-            var items = player.GetArrayItems(MyVehiclesAttribute);
-            items.Add(new ReferenceValue(wrapperId));
-            player.SetArrayItems(MyVehiclesAttribute, items);
-        }
-
-        /// <summary>
-        /// Creates a <c>player_vehicles</c> wrapper unit for a copied vehicle
-        /// or trailer. The field set mirrors a real save: the placement is the
-        /// game's zero placement, the city/country are <c>null</c> and the
-        /// trailer side starts empty.
-        /// </summary>
-        /// <param name="doc">Document the wrapper is added to.</param>
-        /// <param name="vehicleId">Truck the wrapper points at, or null.</param>
-        /// <param name="trailerId">Trailer the wrapper points at, or null.</param>
-        /// <returns>The id of the new wrapper unit.</returns>
-        private static string CreatePlayerVehiclesWrapper(SiiDocument doc, string vehicleId, string trailerId)
-        {
-            var unit = new SiiUnit(PlayerVehiclesType, NamelessId.Next(doc));
-
-            unit.SetScalar("vehicle", new ReferenceValue(string.IsNullOrEmpty(vehicleId) ? "null" : vehicleId));
-            unit.SetAttribute("stored_vehicle_placement", CreateZeroPlacement());
-            unit.SetScalar("stored_vehicle_city", new ReferenceValue("null"));
-            unit.SetScalar("stored_vehicle_country", new ReferenceValue("null"));
-            unit.SetScalar("trailer", new ReferenceValue(string.IsNullOrEmpty(trailerId) ? "null" : trailerId));
-            unit.SetArrayItems("stored_trailer_placements", new List<SiiValue>());
-            unit.SetScalar("stored_trailer_attached", false);
-
-            doc.AddUnit(unit);
-            return unit.Id;
-        }
-
-        /// <summary>
-        /// Builds the game's zero placement <c>(0, 0, 0) (1; 0, 0, 0)</c>: the
-        /// position plus the identity rotation quaternion.
-        /// </summary>
-        private static VectorValue CreateZeroPlacement()
-        {
-            var placement = new VectorValue(new List<SiiValue>
-            {
-                new IntValue(0),
-                new IntValue(0),
-                new IntValue(0)
-            });
-
-            var rotation = new VectorValue(new List<SiiValue>
-            {
-                new IntValue(1),
-                new IntValue(0),
-                new IntValue(0),
-                new IntValue(0)
-            })
-            { FirstSeparator = "; " };
-
-            placement.Rotation = rotation;
-            return placement;
         }
 
         /// <summary>
@@ -520,10 +432,15 @@ namespace Ets2SaveEditor.Core.Domain
         }
 
         /// <summary>
-        /// Clones the trailer definition unit so the copy gets its own
-        /// exclusively owned <c>player.trailer_defs[]</c> entry.
+        /// Returns the trailer definition the copy has to share.
+        /// <para>
+        /// 挂车定义（trailer_def）是「每种车型一个」的共享定义：游戏在
+        /// player.trailer_defs[] 里每个类型只登记一次，同类型的挂车都指向同一个
+        /// def 单元。因此副本必须沿用源挂车的 def id，既不克隆 def 单元，
+        /// 也不往 trailer_defs 追加任何内容。
+        /// </para>
         /// </summary>
-        private static string CloneTrailerDefinition(SiiDocument doc, SiiUnit trailer)
+        private static string RequireSharedTrailerDefinition(SiiUnit trailer)
         {
             var attribute = trailer.GetAttribute("trailer_definition");
             string sourceId = attribute != null ? attribute.Value.AsReferenceId() : string.Empty;
@@ -533,17 +450,41 @@ namespace Ets2SaveEditor.Core.Domain
                 throw new InvalidOperationException("挂车缺少 trailer_definition，无法安全复制。");
             }
 
-            var source = doc.GetUnitById(sourceId);
-            if (source == null || source.Type != "trailer_def")
-            {
-                throw new InvalidOperationException(
-                    "找不到挂车定义单元 " + sourceId + "，无法安全复制。");
-            }
+            return sourceId;
+        }
 
-            var clone = source.CloneUnit();
-            clone.Id = NamelessId.Next(doc);
-            doc.AddUnit(clone);
-            return clone.Id;
+        /// <summary>
+        /// Rejects vehicles without a license plate (dealer stock trucks).
+        /// <para>
+        /// 游戏解析空车牌会失败（game.log 里崩溃前最后一行就是
+        /// "Failed to decompose license plate:"），所以这类车不能复制。
+        /// </para>
+        /// </summary>
+        private static void RequireLicensePlate(SiiUnit vehicle)
+        {
+            string plate = vehicle.GetString("license_plate");
+            if (!string.IsNullOrEmpty(plate)) return;
+
+            throw new InvalidOperationException("该车没有车牌（经销商库存车），无法复制。");
+        }
+
+        /// <summary>
+        /// Checks that the garage still has room for one more trailer.
+        /// <para>
+        /// 游戏允许的车位规则：挂车数量必须小于该车库的车位槽数（权威实现
+        /// <c>Kind::Trailer =&gt; garage.items("trailers").len() &lt; slots.len()</c>）。
+        /// </para>
+        /// </summary>
+        private static void EnsureTrailerCapacity(SiiUnit garage)
+        {
+            int slots = garage.GetArrayItems("vehicles").Count;
+            int trailers = garage.GetArrayItems("trailers").Count;
+
+            if (trailers < slots) return;
+
+            throw new InvalidOperationException(
+                "车库挂车已满（最多 " + slots.ToString(CultureInfo.InvariantCulture) +
+                " 个），无法复制。");
         }
 
         /// <summary>Creates an empty profit log for a copied truck.</summary>

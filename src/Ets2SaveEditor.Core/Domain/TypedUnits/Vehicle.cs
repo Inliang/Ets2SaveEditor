@@ -155,6 +155,19 @@ namespace Ets2SaveEditor.Core.Domain.TypedUnits
             get { return _unit != null ? _unit.GetLong("odometer") : 0; }
         }
 
+        /// <summary>
+        /// Whether the vehicle has a license plate.
+        /// <para>
+        /// Vehicles bought from the dealer (stock trucks) have none. Copying such
+        /// a vehicle produces an owned truck without a plate, which the game
+        /// cannot parse (game.log: "Failed to decompose license plate:").
+        /// </para>
+        /// </summary>
+        public bool HasLicensePlate
+        {
+            get { return _unit != null && !string.IsNullOrEmpty(_unit.GetString("license_plate")); }
+        }
+
         /// <summary>License plate of the vehicle.</summary>
         /// <summary>
         /// License plate of the truck (e.g. <c>DW 853SA</c>).
