@@ -4484,41 +4484,127 @@ namespace Ets2SaveEditor.Tests
                 if (!ok) failures++;
             }
 
-            SaveSlot Slot(string game, string profile, string slotName)
-            {
-                return new SaveSlot
-                {
-                    Game = game,
-                    ProfileId = profile,
-                    SlotName = slotName
-                };
-            }
-
-            SaveSlot current = Slot("ETS2", "profile-1", "save/1");
-            SaveSlot lastLoaded = Slot("ETS2", "profile-1", "autosave");
+            // 判据来自实际写入路径解析出的槽（ResolveSaveSlot），与下拉框无关。
+            const string profile = "4361726F6C696E65E4B8B6";
 
             string warning = MainViewModel.BuildSlotMismatchWarning(
-                current, lastLoaded, current.Game, lastLoaded.Game);
+                "save/1", profile, "ETS2", "save/autosave", profile, "ETS2");
             Check(warning.Contains("save/1") &&
-                  warning.Contains("autosave") &&
+                  warning.Contains("save/autosave") &&
                   warning.Contains("重要") &&
                   warning.Contains("务必") &&
                   warning.Contains("这不是保存失败，是改错了槽") &&
                   warning.Contains("手动存档") &&
-                  warning.Contains("autosave（自动存档）"),
-                  "同游戏不同槽返回含两槽名与类型说明的强警告");
+                  warning.Contains("自动存档"),
+                  "当前槽来自路径时返回含两槽名与类型说明的强警告");
+            Check(!warning.Contains("autosave（autosave") &&
+                  !warning.Contains("save/1（save/1"),
+                  "警告文案里槽名不重复打印");
+
+            // 反向：实际写入 autosave、下拉框停在 1 时，警告里的当前槽必须是 autosave。
+            string reversed = MainViewModel.BuildSlotMismatchWarning(
+                "save/autosave", profile, "ETS2", "save/1", profile, "ETS2");
+            Check(reversed.Contains("你正在编辑 save/autosave") &&
+                  !reversed.Contains("你正在编辑 save/1") &&
+                  reversed.Contains("游戏上次加载的是 save/1"),
+                  "反向场景下当前槽与实际写入路径一致");
 
             string sameSlot = MainViewModel.BuildSlotMismatchWarning(
-                current, Slot("ETS2", "profile-1", "save/1"), current.Game, "ETS2");
+                "autosave", profile, "ETS2", "autosave", profile, "ETS2");
             Check(sameSlot.Length == 0, "同一个槽不警告");
 
             string differentGame = MainViewModel.BuildSlotMismatchWarning(
-                current, Slot("ATS", "profile-1", "autosave"), current.Game, "ATS");
+                "save/1", profile, "ETS2", "autosave", profile, "ATS");
             Check(differentGame.Length == 0, "跨游戏不警告");
 
+            string differentProfile = MainViewModel.BuildSlotMismatchWarning(
+                "save/1", profile, "ETS2", "autosave", "OTHER-PROFILE", "ETS2");
+            Check(differentProfile.Length == 0, "跨档位不警告");
+
             string noLastLoaded = MainViewModel.BuildSlotMismatchWarning(
-                current, null!, current.Game, current.Game);
+                "save/1", profile, "ETS2", string.Empty, string.Empty, "ETS2");
             Check(noLastLoaded.Length == 0, "没有上次加载槽不警告");
+
+            string noGame = MainViewModel.BuildSlotMismatchWarning(
+                "save/1", profile, string.Empty, "autosave", profile, string.Empty);
+            Check(noGame.Length == 0, "游戏信息为空不警告");
+
+            string noSlot = MainViewModel.BuildSlotMismatchWarning(
+                string.Empty, profile, "ETS2", "autosave", profile, "ETS2");
+            Check(noSlot.Length == 0, "槽名为空不警告");
+
+            // ---- 端到端：判据必须来自实际写入路径，而不是下拉框选中项 ----
+            string dir = CreateTempDir("slotmatch");
+            string profileRoot = Path.Combine(dir, "profiles", profile);
+            string slotOne = Path.Combine(profileRoot, "save", "1");
+            string slotAuto = Path.Combine(profileRoot, "save", "autosave");
+            Directory.CreateDirectory(slotOne);
+            Directory.CreateDirectory(slotAuto);
+
+            string onePath = Path.Combine(slotOne, "game.sii");
+            string autoPath = Path.Combine(slotAuto, "game.sii");
+            File.WriteAllText(onePath, "SiiNunit\n{\n}\n");
+            File.WriteAllText(autoPath, "SiiNunit\n{\n}\n");
+
+            var vm = new MainViewModel();
+            var loaded = new SaveFile();
+            loaded.Load(onePath);
+            vm.CurrentSave = loaded;
+
+            // 模拟「下拉框仍停在 autosave，但用户实际打开的是 save/1」。
+            vm.SelectedSlot = new SaveSlot
+            {
+                Game = "ETS2",
+                ProfileId = profile,
+                SlotName = "autosave"
+            };
+
+            var field = typeof(MainViewModel).GetField(
+                "_allSlots",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            field?.SetValue(vm, new List<SaveSlot>
+            {
+                new SaveSlot
+                {
+                    Game = "ETS2",
+                    ProfileId = profile,
+                    SlotName = "autosave",
+                    FullPath = slotAuto,
+                    IsLastLoaded = true
+                }
+            });
+
+            string pathBased = vm.BuildCurrentSlotMismatchWarning();
+            Check(pathBased.Contains("你正在编辑 save/1") &&
+                  pathBased.Contains("save/autosave") &&
+                  !pathBased.Contains("你正在编辑 save/autosave"),
+                  "D1：下拉框停在 autosave 但实际写入 save/1 时仍然报警");
+
+            // 反向：下拉框停在 1，但实际写入 autosave。
+            var loadedAuto = new SaveFile();
+            loadedAuto.Load(autoPath);
+            vm.CurrentSave = loadedAuto;
+            vm.SelectedSlot = new SaveSlot
+            {
+                Game = "ETS2",
+                ProfileId = profile,
+                SlotName = "1"
+            };
+            field?.SetValue(vm, new List<SaveSlot>
+            {
+                new SaveSlot
+                {
+                    Game = "ETS2",
+                    ProfileId = profile,
+                    SlotName = "1",
+                    FullPath = slotOne,
+                    IsLastLoaded = true
+                }
+            });
+
+            string reverse = vm.BuildCurrentSlotMismatchWarning();
+            Check(reverse.Contains("你正在编辑 save/autosave") && !reverse.Contains("你正在编辑 save/1"),
+                  "D2：警告里的当前槽与实际写入路径一致");
 
             return failures;
         }
