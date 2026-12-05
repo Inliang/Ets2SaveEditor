@@ -112,6 +112,8 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetDeleteCopies();
             failures += TestFleetDeleteRealSave();
             failures += TestFleetRepairThenDelete();
+            failures += TestFleetOrderIndependence();
+            failures += TestFleetOrderRealSave();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -6297,6 +6299,263 @@ namespace Ets2SaveEditor.Tests
             sf2.Load(outPath);
             Check(Ids(sf2.Document.GetFirstByType("player"), "trucks").Count == 1,
                   "重载后只剩原车");
+
+            return failures;
+        }
+        /// <summary>
+        /// 顺序无关性：先「修复车牌」再「删除副本」与先删后修，结果必须一致。
+        /// <para>
+        /// 修好车牌后副本不再满足「车牌与某辆原车差一个字符」的识别特征；修复时
+        /// 记下的副本 id（工具侧清单 + 会话记忆）必须让删除功能继续认出它们。
+        /// </para>
+        /// </summary>
+        private static int TestFleetOrderIndependence()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-order] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            // 1 辆原车 + 2 辆副本（一辆坏 markup、一辆空牌），配置与原车相同。
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.g1 {\n" +
+                " vehicles: 5\n" +
+                " vehicles[0]: _nameless.1.0001.0001\n vehicles[1]: _nameless.1.0001.0002\n" +
+                " vehicles[2]: _nameless.1.0001.0003\n vehicles[3]: null\n vehicles[4]: null\n" +
+                " drivers: 0\n trailers: 0\n status: 3\n" +
+                " profit_log: null\n productivity: 0\n}\n" +
+                "vehicle : _nameless.1.0001.0001 {\n" +
+                " license_plate: \"<align right=148><font xscale=1.15 yscale=1.15>TA 6366</font></align>|luxembourg\"\n" +
+                " license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0002.0001\n}\n" +
+                "vehicle : _nameless.1.0001.0002 {\n" +
+                " license_plate: \"<align right=148><font xscale=1.15 yscale=1.15>TA 6366</font></aligo>|luxembourg\"\n" +
+                " license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0002.0002\n}\n" +
+                "vehicle : _nameless.1.0001.0003 {\n" +
+                " license_plate: \"\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0002.0003\n}\n" +
+                "vehicle_accessory : _nameless.1.0002.0001 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.1.0002.0002 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.1.0002.0003 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "profit_log : _nameless.1.0003.0001 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "profit_log : _nameless.1.0003.0002 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "profit_log : _nameless.1.0003.0003 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "player : _nameless.1.0004.0001 {\n" +
+                " trucks: 3\n" +
+                " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
+                " trucks[2]: _nameless.1.0001.0003\n" +
+                " truck_profit_logs: 3\n" +
+                " truck_profit_logs[0]: _nameless.1.0003.0001\n truck_profit_logs[1]: _nameless.1.0003.0002\n" +
+                " truck_profit_logs[2]: _nameless.1.0003.0003\n" +
+                " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
+                " my_vehicles: 0\n drivers: 0\n}\n" +
+                "}\n";
+
+            string dir = CreateTempDir("fleet_order_independence");
+
+            // --- 顺序 B：先修复，再删除 ---
+            string pathB = Path.Combine(dir, "order_b.sii");
+            File.WriteAllText(pathB, sample);
+            var sfB = new SaveFile();
+            sfB.Load(pathB);
+            var playerB = sfB.Document.GetFirstByType("player");
+
+            var ledgerB = new CopyLedger(Path.Combine(dir, "ledger_b.json"));
+            var repairB = FleetDuplicator.RepairCopyLicensePlates(sfB.Document);
+            ledgerB.Remember(pathB, repairB.RepairedCopyIds);
+
+            var previewB = FleetDuplicator.PreviewCopies(sfB.Document, ledgerB.KnownCopies(pathB));
+            Check(previewB.TrucksDeleted == 2,
+                  "先修复后删除：靠工具侧清单仍能认出 2 辆副本");
+
+            var deleteB = FleetDuplicator.DeleteCopies(sfB.Document, ledgerB.KnownCopies(pathB));
+            Check(deleteB.TrucksDeleted == 2 && Ids(playerB, "trucks").Count == 1 &&
+                  Ids(playerB, "trucks")[0] == "_nameless.1.0001.0001",
+                  "先修复后删除：副本全删，只剩原车");
+
+            // --- 顺序 A：先删除，再修复 ---
+            string pathA = Path.Combine(dir, "order_a.sii");
+            File.WriteAllText(pathA, sample);
+            var sfA = new SaveFile();
+            sfA.Load(pathA);
+            var playerA = sfA.Document.GetFirstByType("player");
+
+            var ledgerA = new CopyLedger(Path.Combine(dir, "ledger_a.json"));
+            var previewA = FleetDuplicator.PreviewCopies(sfA.Document, ledgerA.KnownCopies(pathA));
+            Check(previewA.TrucksDeleted == 2, "先删除后修复：直接认出 2 辆副本");
+
+            var deleteA = FleetDuplicator.DeleteCopies(sfA.Document, ledgerA.KnownCopies(pathA));
+            Check(deleteA.TrucksDeleted == 2 && Ids(playerA, "trucks").Count == 1,
+                  "先删除后修复：副本全删，只剩原车");
+
+            var repairA = FleetDuplicator.RepairCopyLicensePlates(sfA.Document);
+            Check(repairA.LicensePlatesRepaired == 0 && repairA.EmptyPlatesFilled == 0,
+                  "先删除后修复：已经没有需要修的车牌");
+
+            // 两种顺序的最终状态必须一致
+            var trucksB = Ids(playerB, "trucks");
+            var trucksA = Ids(playerA, "trucks");
+            Check(trucksA.Count == trucksB.Count &&
+                  string.Join(",", trucksA) == string.Join(",", trucksB) &&
+                  sfA.Document.GetUnitById("_nameless.1.0001.0001") != null &&
+                  sfB.Document.GetUnitById("_nameless.1.0001.0001") != null &&
+                  sfA.Document.GetUnitById("_nameless.1.0001.0002") == null &&
+                  sfB.Document.GetUnitById("_nameless.1.0001.0002") == null &&
+                  sfA.Document.GetUnitById("_nameless.1.0001.0003") == null &&
+                  sfB.Document.GetUnitById("_nameless.1.0001.0003") == null,
+                  "两种顺序的最终结果完全一致：原车保留、副本清除");
+
+            // --- 工具侧清单本身 ---
+            ledgerB.Remember(pathB, new[] { "_nameless.1.0001.9999" });
+            Check(ledgerB.KnownCopies(pathB).Contains("_nameless.1.0001.9999"),
+                  "清单能记住副本 id");
+            ledgerB.Forget(pathB, new[] { "_nameless.1.0001.9999" });
+            Check(!ledgerB.KnownCopies(pathB).Contains("_nameless.1.0001.9999"),
+                  "删除后清单能注销副本 id");
+            string otherSlot = Path.Combine(dir, "other_slot");
+            Directory.CreateDirectory(otherSlot);
+            Check(ledgerB.KnownCopies(Path.Combine(otherSlot, "game.sii")).Count == 0,
+                  "清单按存档所在槽位目录隔离（不同槽位互不串号）");
+
+            return failures;
+        }
+        /// <summary>
+        /// 真实崩溃样本上的顺序无关性：先删后修 与 先修后删，最终状态必须一致。
+        /// </summary>
+        private static int TestFleetOrderRealSave()
+        {
+            if (!File.Exists(RealSavePath))
+            {
+                Console.WriteLine("[fleet-order-real] SKIP: real save not found");
+                return 0;
+            }
+
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-order-real] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            string slotDirectory = Path.GetDirectoryName(RealSavePath) ?? string.Empty;
+            string saveDirectory = string.IsNullOrEmpty(slotDirectory)
+                ? string.Empty
+                : Path.GetDirectoryName(slotDirectory) ?? string.Empty;
+            if (string.IsNullOrEmpty(saveDirectory))
+            {
+                Console.WriteLine("[fleet-order-real] SKIP: cannot locate save directory");
+                return 0;
+            }
+
+            string samplePath = Path.Combine(saveDirectory, "autosave",
+                "game.sii.bak.restore-backup-20261205142345");
+            if (!File.Exists(samplePath))
+            {
+                Console.WriteLine("[fleet-order-real] SKIP: crash sample not found");
+                return 0;
+            }
+
+            string dir = CreateTempDir("fleet_order_real");
+            string hashBefore;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(samplePath))
+            {
+                hashBefore = Convert.ToHexString(sha.ComputeHash(stream));
+            }
+
+            // 顺序 A：先删除，后修复。
+            string pathA = Path.Combine(dir, "order_a.sii");
+            File.Copy(samplePath, pathA, true);
+            var sfA = new SaveFile();
+            sfA.Load(pathA);
+            var ledgerA = new CopyLedger(Path.Combine(dir, "ledger_a.json"));
+
+            var previewA = FleetDuplicator.PreviewCopies(sfA.Document, ledgerA.KnownCopies(pathA));
+            Check(previewA.TrucksDeleted == 6 && previewA.TrailersDeleted == 10,
+                  "崩溃样本：先删后修 —— 预览出 6 车 + 10 挂副本");
+
+            var deleteA = FleetDuplicator.DeleteCopies(sfA.Document, ledgerA.KnownCopies(pathA));
+            Check(deleteA.TrucksDeleted == 6 && deleteA.TrailersDeleted == 10,
+                  "崩溃样本：先删后修 —— 删掉 6 车 + 10 挂");
+
+            var playerA = sfA.Document.GetFirstByType("player");
+            Check(Ids(playerA, "trucks").Count == 17 && Ids(playerA, "trailers").Count == 7 &&
+                  Ids(playerA, "my_vehicles").Count == 3 && Ids(playerA, "trailer_defs").Count == 7,
+                  "崩溃样本：先删后修 —— 回到 17 车 / 7 挂 / my_vehicles 3 / trailer_defs 7");
+
+            var repairA = FleetDuplicator.RepairCopyLicensePlates(sfA.Document);
+            Check(repairA.LicensePlatesRepaired == 0 && repairA.EmptyPlatesFilled == 0,
+                  "崩溃样本：先删后修 —— 已经没有需要修的车牌");
+
+            // 顺序 B：先修复，后删除（靠工具侧清单认出副本）。
+            string pathB = Path.Combine(dir, "order_b.sii");
+            File.Copy(samplePath, pathB, true);
+            var sfB = new SaveFile();
+            sfB.Load(pathB);
+            var ledgerB = new CopyLedger(Path.Combine(dir, "ledger_b.json"));
+
+            var repairB = FleetDuplicator.RepairCopyLicensePlates(sfB.Document);
+            ledgerB.Remember(pathB, repairB.RepairedCopyIds);
+            Check(repairB.LicensePlatesRepaired == 5 && repairB.EmptyPlatesFilled == 1 &&
+                  repairB.RepairedCopyIds.Count == 16,
+                  "崩溃样本：先修后删 —— 修好 5 块坏牌、1 辆空牌并记住 16 辆副本");
+
+            var deleteB = FleetDuplicator.DeleteCopies(sfB.Document, ledgerB.KnownCopies(pathB));
+            Check(deleteB.TrucksDeleted == 6 && deleteB.TrailersDeleted == 10,
+                  "崩溃样本：先修后删 —— 仍然删掉 6 车 + 10 挂");
+
+            var playerB = sfB.Document.GetFirstByType("player");
+            Check(Ids(playerB, "trucks").Count == 17 && Ids(playerB, "trailers").Count == 7 &&
+                  Ids(playerB, "my_vehicles").Count == 3 && Ids(playerB, "trailer_defs").Count == 7,
+                  "崩溃样本：先修后删 —— 同样回到 17 车 / 7 挂 / my_vehicles 3 / trailer_defs 7");
+
+            Check(!HasEmptyOwnedPlate(sfB.Document) && !HasInvalidLicensePlate(sfB.Document) &&
+                  CountDuplicatePlates(sfB.Document) == 0,
+                  "崩溃样本：先修后删 —— 车牌全部合法、无空牌、无重号");
+
+            string hashAfter;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(samplePath))
+            {
+                hashAfter = Convert.ToHexString(sha.ComputeHash(stream));
+            }
+            Check(hashBefore == hashAfter, "崩溃样本原文件的 SHA256 未变化（只读使用）");
 
             return failures;
         }

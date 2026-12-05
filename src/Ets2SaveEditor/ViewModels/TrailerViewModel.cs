@@ -82,13 +82,33 @@ namespace Ets2SaveEditor.ViewModels
             UpdateDeleteAvailability();
         }
 
+        /// <summary>
+        /// 已知副本 id：本次会话记住的 + 工具侧清单里登记的。
+        /// <para>
+        /// 修好车牌之后副本就失去了「车牌差一个字符」的识别特征；工具侧清单是唯一
+        /// 能在不改动存档结构的前提下继续认出它们的办法。
+        /// </para>
+        /// </summary>
+        private List<string> KnownCopyIds()
+        {
+            var ids = new List<string>(_knownCopyIds);
+            if (_sf != null)
+            {
+                foreach (string id in CopyLedger.Default.KnownCopies(_sf.Path))
+                {
+                    if (!ids.Contains(id)) ids.Add(id);
+                }
+            }
+            return ids;
+        }
+
         /// <summary>刷新「删除副本」按钮的可用状态。</summary>
         private void UpdateDeleteAvailability()
         {
             bool available = false;
             if (_sf != null)
             {
-                var preview = FleetDuplicator.PreviewCopies(_sf.Document, _knownCopyIds);
+                var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds());
                 available = preview.TrucksDeleted > 0 || preview.TrailersDeleted > 0;
             }
 
@@ -131,6 +151,7 @@ namespace Ets2SaveEditor.ViewModels
             {
                 string city = SelectedTargetGarage.CityName;
                 var copy = FleetDuplicator.DuplicateTrailer(_sf.Document, t, SelectedTargetGarage);
+                CopyLedger.Default.Remember(_sf.Path, new[] { copy.Unit.Id });
                 Refresh();
                 CopyMessage = "已复制车牌 " + copy.LicensePlate + " 到 " + city + " 车库";
             }
@@ -150,7 +171,7 @@ namespace Ets2SaveEditor.ViewModels
                 return;
             }
 
-            var preview = FleetDuplicator.PreviewCopies(_sf.Document, _knownCopyIds);
+            var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds());
             if (preview.TrucksDeleted == 0 && preview.TrailersDeleted == 0)
             {
                 CopyMessage = "没有找到需要删除的副本。";
@@ -178,9 +199,10 @@ namespace Ets2SaveEditor.ViewModels
 
             try
             {
-                var report = FleetDuplicator.DeleteCopies(_sf.Document, _knownCopyIds);
+                var report = FleetDuplicator.DeleteCopies(_sf.Document, KnownCopyIds());
                 CopyMessage = report.Summary;
                 _knownCopyIds.Clear();
+                if (_sf != null) CopyLedger.Default.Forget(_sf.Path, report.DeletedIds);
                 Refresh();
             }
             catch (Exception ex)
@@ -204,6 +226,7 @@ namespace Ets2SaveEditor.ViewModels
                 var report = FleetDuplicator.RepairCopyLicensePlates(_sf.Document);
                 _knownCopyIds.Clear();
                 _knownCopyIds.AddRange(report.RepairedCopyIds);
+                if (_sf != null) CopyLedger.Default.Remember(_sf.Path, report.RepairedCopyIds);
 
                 CopyMessage = report.Summary + "保存后生效。";
                 if (report.RepairedCopyIds.Count > 0)

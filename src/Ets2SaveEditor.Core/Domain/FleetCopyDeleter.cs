@@ -29,6 +29,9 @@ namespace Ets2SaveEditor.Core.Domain
         /// </summary>
         public int AuxiliaryUnitsDeleted { get; internal set; }
 
+        /// <summary>Ids of the copies that were removed.</summary>
+        public List<string> DeletedIds { get; } = new List<string>();
+
         /// <summary>
         /// Number of the affected copies whose license plate is empty.
         /// <para>
@@ -186,6 +189,7 @@ namespace Ets2SaveEditor.Core.Domain
 
                 ClearGarageSlot(doc, "vehicles", vehicleId);
                 doomedUnits.Add(vehicleId);
+                report.DeletedIds.Add(vehicleId);
                 report.TrucksDeleted++;
                 if (string.IsNullOrEmpty(doc.GetUnitById(vehicleId)?.GetString("license_plate"))) report.EmptyPlateCopies++;
             }
@@ -208,6 +212,7 @@ namespace Ets2SaveEditor.Core.Domain
 
                 RemoveFromGarageList(doc, "trailers", trailerId);
                 doomedUnits.Add(trailerId);
+                report.DeletedIds.Add(trailerId);
                 report.TrailersDeleted++;
                 if (string.IsNullOrEmpty(doc.GetUnitById(trailerId)?.GetString("license_plate"))) report.EmptyPlateCopies++;
             }
