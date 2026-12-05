@@ -659,10 +659,73 @@ namespace Ets2SaveEditor.ViewModels
             return "手动存档";
         }
 
+        /// <summary>
+        /// 构造槽位错配强警告的纯函数。返回空串表示无需警告。
+        /// <para>
+        /// 只有「同游戏、不同槽、且两边槽名都明确」时才警告；跨档案或跨游戏
+        /// 一律不警告，避免误报。
+        /// </para>
+        /// </summary>
+        internal static string BuildSlotMismatchWarning(
+            SaveSlot current, SaveSlot lastLoaded, string currentGame, string lastGame)
+        {
+            if (current == null || lastLoaded == null) return string.Empty;
+            if (string.IsNullOrWhiteSpace(currentGame) || string.IsNullOrWhiteSpace(lastGame)) return string.Empty;
+            if (!string.Equals(currentGame, lastGame, StringComparison.OrdinalIgnoreCase)) return string.Empty;
+            if (string.IsNullOrWhiteSpace(current.SlotName) || string.IsNullOrWhiteSpace(lastLoaded.SlotName)) return string.Empty;
+            if (string.Equals(current.SlotName, lastLoaded.SlotName, StringComparison.OrdinalIgnoreCase)) return string.Empty;
+
+            // 两边档案 id 都明确且不同，说明根本不是同一个档案，不应当报警。
+            if (!string.IsNullOrWhiteSpace(current.ProfileId) &&
+                !string.IsNullOrWhiteSpace(lastLoaded.ProfileId) &&
+                !string.Equals(current.ProfileId, lastLoaded.ProfileId, StringComparison.OrdinalIgnoreCase))
+            {
+                return string.Empty;
+            }
+
+            string currentSlot = current.SlotName;
+            string loadedSlot = lastLoaded.SlotName;
+
+            return
+                "⚠️ 槽位错配（重要）：你正在编辑 " + currentSlot +
+                "（" + DescribeSlotType(currentSlot) + "），但游戏上次加载的是 " + loadedSlot +
+                "（" + DescribeSlotType(loadedSlot) + "）。\n" +
+                "游戏『继续游戏』会读取 " + loadedSlot + "，因此你在游戏里将看不到本次修改；" +
+                "而且退出游戏时可能用旧状态覆盖你刚保存的文件。\n" +
+                "务必：这不是保存失败，是改错了槽。请手动加载 " + currentSlot +
+                "，或改保存到 " + loadedSlot + "。";
+        }
+
+        /// <summary>返回当前游戏里被日志标记为「上次加载」的槽位，没有则 null。</summary>
+        private SaveSlot? FindLastLoadedSlot()
+        {
+            string game = !string.IsNullOrWhiteSpace(SelectedSlot?.Game) ? SelectedSlot.Game : SelectedGame;
+            foreach (var slot in _allSlots)
+            {
+                if (slot == null || !slot.IsLastLoaded) continue;
+                if (!string.Equals(slot.Game, game, StringComparison.OrdinalIgnoreCase)) continue;
+                return slot;
+            }
+            return null;
+        }
+
         /// <summary>构造保存确认框的完整文案（路径 / 槽位类型 / 存档名 / 五步指引）。</summary>
         private string BuildSaveConfirmMessage(SaveSlotInfo slotInfo)
         {
             var sb = new StringBuilder();
+
+            var lastLoaded = FindLastLoadedSlot();
+            if (lastLoaded != null && SelectedSlot != null)
+            {
+                string currentGame = !string.IsNullOrWhiteSpace(SelectedSlot.Game) ? SelectedSlot.Game : SelectedGame;
+                string warning = BuildSlotMismatchWarning(SelectedSlot, lastLoaded, currentGame, lastLoaded.Game);
+                if (!string.IsNullOrEmpty(warning))
+                {
+                    sb.AppendLine(warning);
+                    sb.AppendLine();
+                }
+            }
+
             if (SelectedSlot?.IsSteam == true)
             {
                 sb.AppendLine("⚠️ 当前槽位来自 Steam Cloud 存档目录，请确认已关闭云同步，否则修改可能被云端覆盖。");

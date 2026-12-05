@@ -101,6 +101,7 @@ namespace Ets2SaveEditor.Tests
             failures += TestRealSave();
             failures += TestRepairClearsUnfixable();
             failures += TestSlotPick();
+            failures += TestSlotMismatchWarning();
             failures += TestFleetDuplicate();
             failures += TestFleetDuplicateRealSave();
             failures += TestFleetGarageCapacity();
@@ -4468,6 +4469,56 @@ namespace Ets2SaveEditor.Tests
                                saveMsg.Contains("Steam Cloud");
             Console.WriteLine($"[slotpick] buildSaveMessageFiveSteps={fiveStepsOk}");
             if (!fiveStepsOk) { Console.WriteLine("FAIL: [slotpick] BuildSaveMessage must show the full five-step guide"); failures++; }
+
+            return failures;
+        }
+
+        /// <summary>保存确认环节的槽位错配强警告纯函数分支测试。</summary>
+        private static int TestSlotMismatchWarning()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[slotmatch] " + label);
+                if (!ok) failures++;
+            }
+
+            SaveSlot Slot(string game, string profile, string slotName)
+            {
+                return new SaveSlot
+                {
+                    Game = game,
+                    ProfileId = profile,
+                    SlotName = slotName
+                };
+            }
+
+            SaveSlot current = Slot("ETS2", "profile-1", "save/1");
+            SaveSlot lastLoaded = Slot("ETS2", "profile-1", "autosave");
+
+            string warning = MainViewModel.BuildSlotMismatchWarning(
+                current, lastLoaded, current.Game, lastLoaded.Game);
+            Check(warning.Contains("save/1") &&
+                  warning.Contains("autosave") &&
+                  warning.Contains("重要") &&
+                  warning.Contains("务必") &&
+                  warning.Contains("这不是保存失败，是改错了槽") &&
+                  warning.Contains("手动存档") &&
+                  warning.Contains("autosave（自动存档）"),
+                  "同游戏不同槽返回含两槽名与类型说明的强警告");
+
+            string sameSlot = MainViewModel.BuildSlotMismatchWarning(
+                current, Slot("ETS2", "profile-1", "save/1"), current.Game, "ETS2");
+            Check(sameSlot.Length == 0, "同一个槽不警告");
+
+            string differentGame = MainViewModel.BuildSlotMismatchWarning(
+                current, Slot("ATS", "profile-1", "autosave"), current.Game, "ATS");
+            Check(differentGame.Length == 0, "跨游戏不警告");
+
+            string noLastLoaded = MainViewModel.BuildSlotMismatchWarning(
+                current, null!, current.Game, current.Game);
+            Check(noLastLoaded.Length == 0, "没有上次加载槽不警告");
 
             return failures;
         }
