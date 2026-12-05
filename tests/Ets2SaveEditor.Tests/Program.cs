@@ -5213,17 +5213,24 @@ namespace Ets2SaveEditor.Tests
                 "vehicle : _nameless.1.0001.0004 {\n" +
                 " license_plate: \"TA 6366<sup>1</sup>|luxembourg\"\n license_plate_type: truck\n" +
                 " accessories: 0\n}\n" +
+                "vehicle : _nameless.1.0001.0005 {\n" +
+                " license_plate: \"<align right=148><font xscale=1.15 yscale=1.15>TA 6366</font></aligp>|luxembourg\"\n" +
+                " license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0002.0004\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0001 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0002 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0003 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.1.0002.0004 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "player : _nameless.1.0003.0001 {\n" +
-                " trucks: 4\n" +
+                " trucks: 5\n" +
                 " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
                 " trucks[2]: _nameless.1.0001.0003\n trucks[3]: _nameless.1.0001.0004\n" +
-                " truck_profit_logs: 4\n" +
+                " trucks[4]: _nameless.1.0001.0005\n" +
+                " truck_profit_logs: 5\n" +
                 " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
                 " my_vehicles: 0\n drivers: 0\n}\n" +
                 "}\n";
@@ -5237,8 +5244,13 @@ namespace Ets2SaveEditor.Tests
             var player = sf.Document.GetFirstByType("player");
 
             var report = FleetDuplicator.RepairCopyLicensePlates(sf.Document);
-            Check(report.LicensePlatesRepaired == 1 && report.EmptyPlatesFilled == 1,
-                  "修复了 1 个被改坏的车牌并给 1 辆空车牌副本补上车牌");
+            Check(report.LicensePlatesRepaired == 2 && report.EmptyPlatesFilled == 1,
+                  "修复了 2 个被改坏的车牌并给 1 辆空车牌副本补上车牌");
+
+            string firstBroken = sf.Document.GetUnitById("_nameless.1.0001.0002").GetString("license_plate");
+            string secondBroken = sf.Document.GetUnitById("_nameless.1.0001.0005").GetString("license_plate");
+            Check(firstBroken != secondBroken,
+                  "同族两块坏车牌修复后不会重号（唯一性按完整车牌比较）");
 
             string supPlate = sf.Document.GetUnitById("_nameless.1.0001.0004").GetString("license_plate");
             Check(supPlate == "TA 6366<sup>1</sup>|luxembourg",
@@ -5376,6 +5388,97 @@ namespace Ets2SaveEditor.Tests
                 hashAfter = Convert.ToHexString(sha.ComputeHash(stream));
             }
             Check(hashBefore == hashAfter, "原始 autosave 的 SHA256 未变化（只读使用）");
+
+            failures += TestRepairOnCrashSample(saveDirectory);
+
+            return failures;
+        }
+
+        /// <summary>
+        /// 用真实崩溃样本（工具的 restore-backup 备份）验证车牌修复：
+        /// 修复数量正确、修复后不产生重号、不变量完好、原文件不被改动。
+        /// </summary>
+        private static int TestRepairOnCrashSample(string saveDirectory)
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-repair-crash] " + label);
+                if (!ok) failures++;
+            }
+
+            string samplePath = Path.Combine(saveDirectory, "autosave",
+                "game.sii.bak.restore-backup-20261205142345");
+            if (!File.Exists(samplePath))
+            {
+                Console.WriteLine("[fleet-repair-crash] SKIP: crash sample not found");
+                return 0;
+            }
+
+            string dir = CreateTempDir("fleet_repair_crash");
+            string copyPath = Path.Combine(dir, "crash_sample_copy.sii");
+            File.Copy(samplePath, copyPath, true);
+
+            string hashBefore;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(samplePath))
+            {
+                hashBefore = Convert.ToHexString(sha.ComputeHash(stream));
+            }
+
+            var sf = new SaveFile();
+            sf.Load(copyPath);
+            var player = sf.Document.GetFirstByType("player");
+            int myVehiclesBefore = IdsOf(player, "my_vehicles").Count;
+            int trailerDefsBefore = IdsOf(player, "trailer_defs").Count;
+
+            int brokenBefore = CountBrokenPlates(sf.Document);
+            int emptyBefore = CountEmptyOwnedPlates(sf.Document);
+
+            var report = FleetDuplicator.RepairCopyLicensePlates(sf.Document);
+            Console.WriteLine($"[fleet-repair-crash] broken={brokenBefore} empty={emptyBefore} " +
+                              $"repaired={report.LicensePlatesRepaired} filled={report.EmptyPlatesFilled}");
+            // brokenBefore 只统计「格式非法」的车牌；另有若干车牌的属性被改坏
+            // （标签合法但 height 等属性不一致），同样由修复路径处理，因此用 >=。
+            Check(report.LicensePlatesRepaired >= brokenBefore && report.EmptyPlatesFilled == emptyBefore,
+                  "崩溃样本里所有格式非法的车牌与空车牌都被处理");
+
+            // 关键回归：同族两块坏车牌修复后不能重号。
+            var ownedPlates = new List<string>();
+            foreach (string id in IdsOf(player, "trucks"))
+            {
+                var unit = sf.Document.GetUnitById(id);
+                if (unit == null) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (!string.IsNullOrEmpty(plate)) ownedPlates.Add(plate);
+            }
+            Check(ownedPlates.Count == ownedPlates.Distinct(StringComparer.Ordinal).Count(),
+                  "修复后自有车车牌没有重号");
+            Check(!HasInvalidLicensePlate(sf.Document),
+                  "修复后所有非空车牌都通过格式校验");
+            Check(IdsOf(player, "my_vehicles").Count == myVehiclesBefore &&
+                  IdsOf(player, "trailer_defs").Count == trailerDefsBefore,
+                  "崩溃样本修复不动 my_vehicles 与 trailer_defs");
+
+            string outPath = Path.Combine(dir, "crash_sample_repaired.sii");
+            sf.Save(outPath, false);
+            Check(!HasBrokenPlateMarkup(File.ReadAllText(outPath)),
+                  "保存后的文本没有被改坏的车牌标记");
+
+            var sf2 = new SaveFile();
+            sf2.Load(outPath);
+            Check(!HasEmptyOwnedPlate(sf2.Document) && !HasInvalidLicensePlate(sf2.Document),
+                  "重载后自有车没有空车牌且车牌全部合法");
+
+            string hashAfter;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(samplePath))
+            {
+                hashAfter = Convert.ToHexString(sha.ComputeHash(stream));
+            }
+            Check(hashBefore == hashAfter, "崩溃样本原文件的 SHA256 未变化（只读使用）");
 
             return failures;
         }

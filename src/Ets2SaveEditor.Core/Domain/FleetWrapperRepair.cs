@@ -278,6 +278,7 @@ namespace Ets2SaveEditor.Core.Domain
 
                 // 用同族里最常见的模板，避免把被改坏的标记继承给新车牌。
                 canonical = CanonicalTemplate(doc, body, country);
+                if (string.IsNullOrEmpty(canonical)) canonical = MaskPlateBody(body);
                 text = ExtractVisibleText(body);
             }
             else
@@ -297,7 +298,7 @@ namespace Ets2SaveEditor.Core.Domain
                 else
                 {
                     // HTML 车牌只改可见文字：改标签会写坏标记。
-                    string mutated = MutateText(text, used, suffix);
+                    string mutated = MutateText(text, canonical, used, suffix);
                     if (mutated == null) return string.Empty;
 
                     string candidate = ApplyTextToTemplate(canonical, mutated) + suffix;
@@ -438,7 +439,7 @@ namespace Ets2SaveEditor.Core.Domain
                 string text = ExtractVisibleText(body);
                 if (string.IsNullOrEmpty(text)) continue; // 图片车牌没有可改文字
 
-                string rebuiltText = MutateText(text, used, suffix);
+                string rebuiltText = MutateText(text, canonical, used, suffix);
                 if (rebuiltText == null) continue;
 
                 string rebuilt = ApplyTextToTemplate(canonical, rebuiltText) + suffix;
@@ -714,7 +715,20 @@ namespace Ets2SaveEditor.Core.Domain
         /// Changes the last letter or digit of a plate text so that the
         /// resulting plate is unique. Returns null when no unique text exists.
         /// </summary>
-        private static string MutateText(string text, HashSet<string> used, string suffix)
+        /// <summary>
+        /// Changes the visible plate text until the resulting plate is unique.
+        /// <para>
+        /// 唯一性比较必须用**完整车牌**：<paramref name="used"/> 里存的是含 markup
+        /// 的完整车牌，若拿「纯文字 + 国家码」去比，永远不相等，HTML 型车牌就会
+        /// 出现重号（两辆同族坏副本都拿到同一块牌）。
+        /// </para>
+        /// </summary>
+        /// <param name="text">The visible text to change.</param>
+        /// <param name="template">Masked markup template ({T} placeholder), may be empty.</param>
+        /// <param name="used">All license plates already in use.</param>
+        /// <param name="suffix">Country suffix including the leading '|'.</param>
+        /// <returns>The new visible text.</returns>
+        private static string MutateText(string text, string template, HashSet<string> used, string suffix)
         {
             char[] chars = text.ToCharArray();
             for (int pos = chars.Length - 1; pos >= 0; pos--)
@@ -728,8 +742,8 @@ namespace Ets2SaveEditor.Core.Domain
                     if (candidate == original) continue;
 
                     chars[pos] = candidate;
-                    string plate = new string(chars) + suffix;
-                    if (!used.Contains(plate)) return new string(chars);
+                    string candidateText = new string(chars);
+                    if (!used.Contains(BuildPlate(template, candidateText, suffix))) return candidateText;
                 }
 
                 chars[pos] = original;
@@ -737,9 +751,18 @@ namespace Ets2SaveEditor.Core.Domain
 
             for (int n = 1; ; n++)
             {
-                string plate = text + n.ToString(CultureInfo.InvariantCulture) + suffix;
-                if (!used.Contains(plate)) return text + n.ToString(CultureInfo.InvariantCulture);
+                string candidateText = text + n.ToString(CultureInfo.InvariantCulture);
+                if (!used.Contains(BuildPlate(template, candidateText, suffix))) return candidateText;
             }
+        }
+
+        /// <summary>Assembles the full license plate (markup + text + country).</summary>
+        private static string BuildPlate(string template, string text, string suffix)
+        {
+            string body = string.IsNullOrEmpty(template)
+                ? text
+                : ApplyTextToTemplate(template, text);
+            return body + suffix;
         }
 
         /// <summary>Returns whether the character is an ASCII letter or digit.</summary>
