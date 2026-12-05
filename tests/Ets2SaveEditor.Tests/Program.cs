@@ -104,6 +104,7 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetDuplicate();
             failures += TestFleetDuplicateRealSave();
             failures += TestFleetGarageCapacity();
+            failures += TestFleetTrailerDefValidation();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -4557,6 +4558,13 @@ namespace Ets2SaveEditor.Tests
 
             var alpha = sf.GetGarages().First(g => g.Id == "garage.alpha");
             var beta = sf.GetGarages().First(g => g.Id == "garage.beta");
+            bool displayOk = !string.IsNullOrWhiteSpace(alpha.Display) &&
+                             alpha.Display.Contains(alpha.CityName) &&
+                             alpha.Display.Contains("/" + alpha.VehicleCapacity.ToString(CultureInfo.InvariantCulture)) &&
+                             !string.IsNullOrWhiteSpace(beta.Display) &&
+                             beta.Display.Contains(beta.CityName);
+            Check(displayOk, "Garage.Display 非空且含城市名与容量");
+
             var sourceVehicle = sf.GetVehicles().First(v => v.Unit.Id == "_nameless.250.c690.b078");
             var sourceTrailer = sf.GetTrailers().First(t => t.Unit.Id == "_nameless.250.c689.7918");
 
@@ -4987,6 +4995,47 @@ namespace Ets2SaveEditor.Tests
 
             bool ok = message.Contains("车库已满") && message.Contains("最多 1 辆");
             Console.WriteLine("[fleet-cap] " + (ok ? "OK" : "FAIL") + " message='" + message + "'");
+            if (!ok) failures++;
+
+            return failures;
+        }
+
+        /// <summary>trailer_def 校验失败必须发生在任何 AddUnit 之前，文档零变更。</summary>
+        private static int TestFleetTrailerDefValidation()
+        {
+            int failures = 0;
+
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.target {\n" +
+                " vehicles: 0\n drivers: 0\n trailers: 0\n status: 3\n" +
+                " profit_log: null\n productivity: 0\n}\n" +
+                "trailer : _nameless.1.0003.0001 {\n" +
+                " trailer_definition: _nameless.missing\n slave_trailer: null\n" +
+                " license_plate: \"\"\n accessories: 0\n}\n" +
+                "player : _nameless.1.0002.0001 {\n" +
+                " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n}\n" +
+                "}\n";
+
+            var doc = SiiParser.Parse(sample, BuiltInSiiSchema.Instance);
+            int unitsBefore = doc.Units.Count;
+
+            var source = new Trailer(doc.GetUnitById("_nameless.1.0003.0001"), doc);
+            var target = new Garage(doc.GetUnitById("garage.target"));
+
+            string message = string.Empty;
+            try
+            {
+                FleetDuplicator.DuplicateTrailer(doc, source, target);
+            }
+            catch (Exception ex)
+            {
+                message = ex.Message;
+            }
+
+            bool ok = message.Contains("找不到挂车定义单元") && doc.Units.Count == unitsBefore;
+            Console.WriteLine("[fleet-defguard] " + (ok ? "OK" : "FAIL") +
+                              " message='" + message + "' units=" + unitsBefore + "->" + doc.Units.Count);
             if (!ok) failures++;
 
             return failures;

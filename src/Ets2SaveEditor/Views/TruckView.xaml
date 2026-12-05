@@ -22,7 +22,14 @@
                                Foreground="{StaticResource MutedBrush}"/>
                     <ComboBox Width="180" ItemsSource="{Binding TargetGarages}"
                               SelectedItem="{Binding SelectedTargetGarage}"
-                              DisplayMemberPath="CityName" ToolTip="复制到车库"/>
+                              ToolTip="复制到车库"
+                              IsTextSearchEnabled="True" TextSearch.TextPath="Display">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Display}" TextTrimming="CharacterEllipsis"/>
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
                     <TextBlock VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
                                Foreground="{StaticResource MutedBrush}" Text="{Binding CopyMessage}"/>
                 </StackPanel>

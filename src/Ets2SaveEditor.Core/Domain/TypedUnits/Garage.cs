@@ -116,6 +116,49 @@ namespace Ets2SaveEditor.Core.Domain.TypedUnits
         /// <summary>Number of vehicles parked in this garage.</summary>
         public int VehicleCount => Vehicles.Count;
 
+        /// <summary>
+        /// Number of vehicle slots the game actually enables for this garage.
+        /// <para>
+        /// The community save editors agree on 0 = unusable, 2 = three slots,
+        /// 3 = five slots and 6 = one slot. Unknown statuses fall back to the
+        /// number of slots stored in the save.
+        /// </para>
+        /// </summary>
+        public int VehicleCapacity
+        {
+            get
+            {
+                switch (Status)
+                {
+                    case 0: return 0;
+                    case 2: return 3;
+                    case 3: return 5;
+                    case 6: return 1;
+                    default: return _unit != null ? _unit.GetArrayItems("vehicles").Count : 0;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Human-readable label for garage selectors. Never empty, so WPF
+        /// never falls back to the runtime type name.
+        /// </summary>
+        public string Display
+        {
+            get
+            {
+                string city = CityName;
+                if (string.IsNullOrWhiteSpace(city)) city = City;
+                if (string.IsNullOrWhiteSpace(city)) city = Id;
+                if (string.IsNullOrWhiteSpace(city)) city = "未知车库";
+
+                return city + "（" +
+                       VehicleCount.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/" +
+                       VehicleCapacity.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                       " 辆）";
+            }
+        }
+
         /// <summary>Number of drivers hired in this garage.</summary>
         public int DriverCount => Drivers.Count;
 

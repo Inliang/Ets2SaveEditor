@@ -36,7 +36,7 @@ namespace Ets2SaveEditor.Core.Domain
 
             var sourceUnit = RequireSourceUnit(doc, source.Unit, Constants.VehicleType);
             var targetUnit = RequireTargetUnit(target);
-            int slot = FindFreeVehicleSlot(targetUnit);
+            int slot = FindFreeVehicleSlot(target);
 
             // Fail before adding anything if the save cannot accept the copy.
             var player = RequirePlayer(doc);
@@ -86,16 +86,17 @@ namespace Ets2SaveEditor.Core.Domain
             var player = RequirePlayer(doc);
             RequireParallelArrays(player, "trailers", "trailer_utilization_logs", "trailer_defs");
 
+            // trailer_def 必须由副本独占：原 def 仍被原挂车和 player.trailer_defs
+            // 引用，复用会造成游戏报 "already owned by something else"。
+            // 先校验/克隆它，保证定义缺失时不会在文档里留下孤立单元。
+            string definitionId = CloneTrailerDefinition(doc, sourceUnit);
+
             var clone = sourceUnit.CloneUnit();
+            clone.SetScalar("trailer_definition", new ReferenceValue(definitionId));
 
             CloneAccessories(doc, clone);
             AssignUniqueLicensePlate(doc, clone);
             string utilizationLogId = CreateTrailerUtilizationLog(doc);
-
-            // trailer_def 必须由副本独占：原 def 仍被原挂车和 player.trailer_defs
-            // 引用，复用会造成游戏报 "already owned by something else"。
-            string definitionId = CloneTrailerDefinition(doc, sourceUnit);
-            clone.SetScalar("trailer_definition", new ReferenceValue(definitionId));
 
             // 主单元最后取 id：配件/日志/定义已经加入索引，避免与它们撞号。
             clone.Id = NamelessId.Next(doc);
@@ -145,10 +146,10 @@ namespace Ets2SaveEditor.Core.Domain
         /// enables are considered; unused slots hold the literal reference
         /// <c>null</c>.
         /// </summary>
-        private static int FindFreeVehicleSlot(SiiUnit garage)
+        private static int FindFreeVehicleSlot(Garage garage)
         {
-            var slots = RequireArray(garage, "vehicles");
-            int capacity = GetVehicleCapacity(garage, slots.Count);
+            var slots = RequireArray(garage.Unit, "vehicles");
+            int capacity = garage.VehicleCapacity;
             int limit = capacity < slots.Count ? capacity : slots.Count;
 
             for (int i = 0; i < limit; i++)
@@ -159,27 +160,6 @@ namespace Ets2SaveEditor.Core.Domain
             throw new InvalidOperationException(
                 "车库已满（最多 " + capacity.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                 " 辆），无法复制。");
-        }
-
-        /// <summary>
-        /// Returns the number of vehicle slots enabled by the garage status.
-        /// <para>
-        /// The mapping is the one used by the community save editors:
-        /// 0 = unusable, 2 = three slots, 3 = five slots, 6 = one slot.
-        /// Unknown statuses fall back to the number of slots in the save.
-        /// </para>
-        /// </summary>
-        private static int GetVehicleCapacity(SiiUnit garage, int slotCount)
-        {
-            long status = garage.GetLong("status");
-            switch (status)
-            {
-                case 0: return 0;
-                case 2: return 3;
-                case 3: return 5;
-                case 6: return 1;
-                default: return slotCount;
-            }
         }
 
         /// <summary>Returns the items of an array that must already exist.</summary>
