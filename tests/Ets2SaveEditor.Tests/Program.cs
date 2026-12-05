@@ -116,6 +116,7 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetOrderRealSave();
             failures += TestFleetDoesNotDeleteOriginals();
             failures += TestFleetPreviewAlwaysProvable();
+            failures += TestFleetLedgerPrimary();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -6968,6 +6969,98 @@ namespace Ets2SaveEditor.Tests
             parts.AddRange(paths);
 
             return string.Join("|", parts);
+        }
+        /// <summary>
+        /// 工具侧清单为主判据：清单为空时回退到存档内证据（可能多删，但都是可证明的）；
+        /// 清单有记录时只按清单删（即使存档内证据被洗掉也照样删干净）。
+        /// </summary>
+        private static int TestFleetLedgerPrimary()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-ledger] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.g1 {\n" +
+                " vehicles: 2\n" +
+                " vehicles[0]: _nameless.3.0001.0001\n vehicles[1]: _nameless.3.0001.0002\n" +
+                " drivers: 0\n trailers: 0\n status: 3\n" +
+                " profit_log: null\n productivity: 0\n}\n" +
+                "vehicle : _nameless.3.0001.0001 {\n" +
+                " license_plate: \"DW 853SA|poland\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.3.0002.0001\n}\n" +
+                "vehicle : _nameless.3.0001.0002 {\n" +
+                " license_plate: \"DW 853SB|poland\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.3.0002.0002\n}\n" +
+                "vehicle_accessory : _nameless.3.0002.0001 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.3.0002.0002 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "profit_log : _nameless.3.0003.0001 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
+                "profit_log : _nameless.3.0003.0002 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "player : _nameless.3.0004.0001 {\n" +
+                " trucks: 2\n" +
+                " trucks[0]: _nameless.3.0001.0001\n trucks[1]: _nameless.3.0001.0002\n" +
+                " truck_profit_logs: 2\n" +
+                " truck_profit_logs[0]: _nameless.3.0003.0001\n truck_profit_logs[1]: _nameless.3.0003.0002\n" +
+                " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
+                " my_vehicles: 0\n drivers: 0\n}\n" +
+                "}\n";
+
+            string dir = CreateTempDir("fleet_ledger");
+
+            // 情形一：没有清单，允许使用存档内证据 → 副本被认出并删除。
+            string pathA = Path.Combine(dir, "a.sii");
+            File.WriteAllText(pathA, sample);
+            var sfA = new SaveFile();
+            sfA.Load(pathA);
+            var reportA = FleetDuplicator.DeleteCopies(sfA.Document, new List<string>(), true);
+            Check(reportA.TrucksDeleted == 1 &&
+                  sfA.Document.GetUnitById("_nameless.3.0001.0002") == null &&
+                  sfA.Document.GetUnitById("_nameless.3.0001.0001") != null,
+                  "没有清单时回退到存档内证据：可证明的副本被删，原车保留");
+
+            // 情形二：清单里有记录 → 只按清单删，即使指纹被关掉也能删干净。
+            string pathB = Path.Combine(dir, "b.sii");
+            File.WriteAllText(pathB, sample);
+            var sfB = new SaveFile();
+            sfB.Load(pathB);
+            var reportB = FleetDuplicator.DeleteCopies(
+                sfB.Document, new List<string> { "_nameless.3.0001.0002" }, false);
+            Check(reportB.TrucksDeleted == 1 &&
+                  sfB.Document.GetUnitById("_nameless.3.0001.0002") == null &&
+                  sfB.Document.GetUnitById("_nameless.3.0001.0001") != null,
+                  "关掉指纹后仍能按清单删掉副本");
+
+            // 情形三：清单为空且指纹被关掉 → 一辆都不删（宁可漏删，绝不误删）。
+            string pathC = Path.Combine(dir, "c.sii");
+            File.WriteAllText(pathC, sample);
+            var sfC = new SaveFile();
+            sfC.Load(pathC);
+            var reportC = FleetDuplicator.DeleteCopies(sfC.Document, new List<string>(), false);
+            Check(reportC.TrucksDeleted == 0 && Ids(sfC.Document.GetFirstByType("player"), "trucks").Count == 2,
+                  "没有清单且不启用指纹时一辆都不删（宁可漏删，绝不误删）");
+
+            return failures;
         }
     }
 }

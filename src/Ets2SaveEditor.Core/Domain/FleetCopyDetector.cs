@@ -48,7 +48,12 @@ namespace Ets2SaveEditor.Core.Domain
         /// <param name="doc">Document holding the fleet.</param>
         /// <param name="player">The player unit (owner of the fleet lists).</param>
         /// <param name="isTrailer">True for trailers, false for trucks.</param>
-        public static List<string> DetectProvableCopies(SiiDocument doc, SiiUnit player, bool isTrailer)
+        /// <param name="allowLogFingerprint">
+        /// 是否允许使用「工具写的 profit_log」这条证据。工具侧清单已有记录时应传
+        /// false（清单是主判据），避免游戏若改变 history_age 语义时误删原车。
+        /// </param>
+        public static List<string> DetectProvableCopies(
+            SiiDocument doc, SiiUnit player, bool isTrailer, bool allowLogFingerprint = true)
         {
             var result = new List<string>();
             if (doc == null || player == null) return result;
@@ -71,7 +76,9 @@ namespace Ets2SaveEditor.Core.Domain
 
                 if (!isTrailer)
                 {
-                    // ② 卡车：工具新建的 profit_log 带 history_age 字段，游戏自己写的没有。
+                    if (!allowLogFingerprint) continue;
+
+                    // ② 卡车：工具新建的 profit_log 写 history_age: 0，游戏自己写的是 nil。
                     string logId = i < logIds.Count ? logIds[i] : string.Empty;
                     var log = string.IsNullOrEmpty(logId) ? null : doc.GetUnitById(logId);
                     if (log == null || !IsToolWrittenProfitLog(log)) continue;

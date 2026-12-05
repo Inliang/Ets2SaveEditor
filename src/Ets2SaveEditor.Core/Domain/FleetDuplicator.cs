@@ -192,17 +192,19 @@ namespace Ets2SaveEditor.Core.Domain
         /// </summary>
         /// <param name="doc">Document to clean up.</param>
         /// <returns>What was removed.</returns>
-        public static CopyDeletionReport DeleteCopies(SiiDocument doc, IEnumerable<string> knownCopyIds = null)
+        public static CopyDeletionReport DeleteCopies(
+            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool allowLogFingerprint = true)
         {
-            return FleetCopyDeleter.DeleteCopies(doc, knownCopyIds);
+            return FleetCopyDeleter.DeleteCopies(doc, knownCopyIds, allowLogFingerprint);
         }
 
         /// <summary>Counts the copies <see cref="DeleteCopies"/> would remove.</summary>
         /// <param name="doc">Document to inspect.</param>
         /// <returns>How many trucks and trailers would be removed.</returns>
-        public static CopyDeletionReport PreviewCopies(SiiDocument doc, IEnumerable<string> knownCopyIds = null)
+        public static CopyDeletionReport PreviewCopies(
+            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool allowLogFingerprint = true)
         {
-            return FleetCopyDeleter.PreviewCopies(doc, knownCopyIds);
+            return FleetCopyDeleter.PreviewCopies(doc, knownCopyIds, allowLogFingerprint);
         }
 
         /// <summary>Validates that the source unit really belongs to this document.</summary>

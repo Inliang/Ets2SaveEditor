@@ -107,13 +107,27 @@ namespace Ets2SaveEditor.ViewModels
             return ids;
         }
 
+        /// <summary>
+        /// 是否允许用「工具写的 profit_log」这条证据识别副本。
+        /// <para>
+        /// 工具侧清单已有记录时关掉它 —— 清单是主判据；这样即使游戏将来改用整数 0
+        /// 表示新车龄，也不会把原车当成副本删掉。清单为空时才回退到这条证据
+        /// （老存档没有清单，宁可漏删也不能误删）。
+        /// </para>
+        /// </summary>
+        private bool AllowLogFingerprint()
+        {
+            if (_sf == null) return false;
+            return CopyLedger.Default.KnownCopies(_sf.Path).Count == 0;
+        }
+
         /// <summary>刷新「删除副本」按钮的可用状态。</summary>
         private void UpdateDeleteAvailability()
         {
             bool available = false;
             if (_sf != null)
             {
-                var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds());
+                var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds(), AllowLogFingerprint());
                 available = preview.TrucksDeleted > 0 || preview.TrailersDeleted > 0;
             }
 
@@ -187,7 +201,7 @@ namespace Ets2SaveEditor.ViewModels
                 return;
             }
 
-            var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds());
+            var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds(), AllowLogFingerprint());
             if (preview.TrucksDeleted == 0 && preview.TrailersDeleted == 0)
             {
                 CopyMessage = "没有找到需要删除的副本。";
@@ -215,7 +229,7 @@ namespace Ets2SaveEditor.ViewModels
 
             try
             {
-                var report = FleetDuplicator.DeleteCopies(_sf.Document, KnownCopyIds());
+                var report = FleetDuplicator.DeleteCopies(_sf.Document, KnownCopyIds(), AllowLogFingerprint());
                 CopyMessage = report.Summary;
                 _knownCopyIds.Clear();
                 if (_sf != null) CopyLedger.Default.Forget(_sf.Path, report.DeletedIds);

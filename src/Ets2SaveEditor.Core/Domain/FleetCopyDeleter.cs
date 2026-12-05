@@ -105,7 +105,8 @@ namespace Ets2SaveEditor.Core.Domain
         /// 之前（例如修复车牌时）已经确认过的副本 id。修复车牌后这些副本不再满足
         /// 「车牌差一个字符」的识别特征，靠这份名单才能在同一次会话里被删掉。
         /// </param>
-        public static CopyDeletionReport PreviewCopies(SiiDocument doc, IEnumerable<string> knownCopyIds = null)
+        public static CopyDeletionReport PreviewCopies(
+            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool allowLogFingerprint = true)
         {
             var report = new CopyDeletionReport();
             if (doc == null) return report;
@@ -115,8 +116,8 @@ namespace Ets2SaveEditor.Core.Domain
 
             // 只删「能被证明是副本」的单元：车牌形态之外的证据（空牌 / 工具写的
             // profit_log / 克隆出来的 trailer_def）+ 工具侧清单。
-            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false);
-            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true);
+            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false, allowLogFingerprint);
+            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true, allowLogFingerprint);
 
             var busy = CollectDriverAssignments(doc);
             trucks.RemoveAll(id => busy.Contains(id));
@@ -146,7 +147,8 @@ namespace Ets2SaveEditor.Core.Domain
         /// <param name="knownCopyIds">
         /// 之前已经确认过的副本 id（见 <see cref="PreviewCopies"/>）。
         /// </param>
-        public static CopyDeletionReport DeleteCopies(SiiDocument doc, IEnumerable<string> knownCopyIds = null)
+        public static CopyDeletionReport DeleteCopies(
+            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool allowLogFingerprint = true)
         {
             var report = new CopyDeletionReport();
             if (doc == null) return report;
@@ -161,8 +163,8 @@ namespace Ets2SaveEditor.Core.Domain
 
             // 只删「能被证明是副本」的单元：车牌形态之外的证据（空牌 / 工具写的
             // profit_log / 克隆出来的 trailer_def）+ 工具侧清单。
-            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false);
-            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true);
+            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false, allowLogFingerprint);
+            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true, allowLogFingerprint);
 
             MergeKnownCopies(doc, player, knownCopyIds, trucks, trailers);
 
