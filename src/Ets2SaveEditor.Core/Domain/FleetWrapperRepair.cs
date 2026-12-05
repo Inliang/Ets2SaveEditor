@@ -84,7 +84,7 @@ namespace Ets2SaveEditor.Core.Domain
 
             var plates = new Dictionary<string, string>(StringComparer.Ordinal);
             var signatures = new Dictionary<string, string>(StringComparer.Ordinal);
-            int emptyPlateCount = 0;
+            int emptyPlateCount = 0; // 仅用于统计（空牌一律视为副本候选）
 
             foreach (string id in ids)
             {
@@ -108,8 +108,13 @@ namespace Ets2SaveEditor.Core.Domain
 
                 if (string.IsNullOrEmpty(plate))
                 {
-                    // 游戏自己创建的车牌从不为空；整队只有它没牌 → 工具复制的库存车。
-                    isCopy = emptyPlateCount == 1;
+                    // 游戏自有车的车牌从不为空：空牌只出现在经销商库存车
+                    // （used_truck_offer 指向的那些），而库存车不在 player.trucks /
+                    // player.trailers 里。因此玩家车队里出现空牌，一定是工具把
+                    // 库存车复制成了自有车 —— 一律视为副本候选。
+                    // （早期版本要求「整队只有它一个空牌」，2 辆以上就会漏掉，
+                    //  存档里就会留下仍然会让游戏闪退的空牌自有车。）
+                    isCopy = true;
                 }
                 else
                 {
