@@ -23,6 +23,12 @@ namespace Ets2SaveEditor.Core.Domain
         /// <summary>Number of trailer definitions that became unused.</summary>
         public int TrailerDefinitionsDeleted { get; internal set; }
 
+        /// <summary>
+        /// Number of auxiliary units that were removed with the copies
+        /// (profit logs, usage logs and exclusive accessories).
+        /// </summary>
+        public int AuxiliaryUnitsDeleted { get; internal set; }
+
         /// <summary>Human-readable summary for the UI.</summary>
         public string Summary
         {
@@ -38,15 +44,17 @@ namespace Ets2SaveEditor.Core.Domain
                 sb.Append(TrucksDeleted.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 sb.Append(" 辆卡车副本、");
                 sb.Append(TrailersDeleted.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                sb.Append(" 辆挂车副本，车库与玩家清单已恢复一致。");
+                sb.Append(" 辆挂车副本");
 
-                if (WrappersDeleted > 0)
+                int extras = WrappersDeleted + AuxiliaryUnitsDeleted;
+                if (extras > 0)
                 {
-                    sb.Append("同时清理了 ");
-                    sb.Append(WrappersDeleted.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                    sb.Append(" 个多余的车辆记录。");
+                    sb.Append("，并清理了 ");
+                    sb.Append(extras.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    sb.Append(" 个多余记录");
                 }
 
+                sb.Append("，车库与玩家清单已恢复一致。");
                 return sb.ToString();
             }
         }
@@ -93,6 +101,12 @@ namespace Ets2SaveEditor.Core.Domain
 
             report.TrucksDeleted = trucks.Count;
             report.TrailersDeleted = trailers.Count;
+
+            var copyIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string id in trucks) copyIds.Add(id);
+            foreach (string id in trailers) copyIds.Add(id);
+            report.WrappersDeleted = CountRemovableWrappers(doc, player, copyIds);
+
             return report;
         }
 
@@ -188,6 +202,11 @@ namespace Ets2SaveEditor.Core.Domain
                 var unit = doc.GetUnitById(id);
                 if (unit == null) continue;
                 doc.RemoveUnit(unit);
+
+                if (unit.Type == Constants.ProfitLogType || unit.Type == "trailer_utilization_log")
+                {
+                    report.AuxiliaryUnitsDeleted++;
+                }
             }
 
             // 配件：没人引用才删（被原车共用的必须保留）。
@@ -198,6 +217,7 @@ namespace Ets2SaveEditor.Core.Domain
                 var unit = doc.GetUnitById(id);
                 if (unit == null) continue;
                 doc.RemoveUnit(unit);
+                report.AuxiliaryUnitsDeleted++;
             }
 
             // 克隆出来的 trailer_def：副本删掉后没人引用了，连带从
@@ -218,6 +238,11 @@ namespace Ets2SaveEditor.Core.Domain
 
             // 清理旧版本塞进来的多余 player_vehicles 包装：只移除指向被删副本的。
             report.WrappersDeleted = RemoveWrappersFor(doc, player, doomedUnits);
+
+            // 游戏只有三个模式槽位（truck / bus / car），my_vehicles 里多出来的条目
+            // 都是旧版本工具追加的；指向已不存在 unit 或 vehicle/trailer 都为空的
+            // 条目一并清掉，指向真实车辆的一律不动。
+            report.WrappersDeleted += RemoveStaleMyVehicles(doc, player);
 
             doc.InvalidateIndex();
             return report;
@@ -254,6 +279,89 @@ namespace Ets2SaveEditor.Core.Domain
             }
 
             return removed;
+        }
+
+        /// <summary>Counts the wrappers and stale slots that would be cleaned up.</summary>
+        private static int CountRemovableWrappers(SiiDocument doc, SiiUnit player, HashSet<string> deletedIds)
+        {
+            int count = 0;
+
+            foreach (var wrapper in doc.GetUnitsByType("player_vehicles"))
+            {
+                string vehicleId = ReferenceId(wrapper, "vehicle");
+                string trailerId = ReferenceId(wrapper, "trailer");
+
+                if ((!string.IsNullOrEmpty(vehicleId) && deletedIds.Contains(vehicleId)) ||
+                    (!string.IsNullOrEmpty(trailerId) && deletedIds.Contains(trailerId)))
+                {
+                    count++;
+                }
+            }
+
+            var items = player.GetArrayItems("my_vehicles");
+            for (int i = 3; i < items.Count; i++)
+            {
+                string wrapperId = items[i].AsReferenceId();
+                var wrapper = string.IsNullOrEmpty(wrapperId) ? null : doc.GetUnitById(wrapperId);
+
+                if (wrapper == null ||
+                    (string.IsNullOrEmpty(ReferenceId(wrapper, "vehicle")) &&
+                     string.IsNullOrEmpty(ReferenceId(wrapper, "trailer"))))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        /// <summary>
+        /// Removes the extra player.my_vehicles entries: the game only keeps
+        /// three mode slots (truck / bus / car), everything beyond that was
+        /// appended by older versions of the editor.
+        /// </summary>
+        private static int RemoveStaleMyVehicles(SiiDocument doc, SiiUnit player)
+        {
+            var items = player.GetArrayItems("my_vehicles");
+            if (items.Count <= 3) return 0;
+
+            var kept = new List<SiiValue>();
+            int removed = 0;
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (i < 3)
+                {
+                    kept.Add(items[i]);
+                    continue;
+                }
+
+                string wrapperId = items[i].AsReferenceId();
+                var wrapper = string.IsNullOrEmpty(wrapperId) ? null : doc.GetUnitById(wrapperId);
+
+                bool stale = wrapper == null ||
+                             (string.IsNullOrEmpty(ReferenceId(wrapper, "vehicle")) &&
+                              string.IsNullOrEmpty(ReferenceId(wrapper, "trailer")));
+
+                if (!stale)
+                {
+                    kept.Add(items[i]);
+                    continue;
+                }
+
+                removed++;
+                if (wrapper != null) doc.RemoveUnit(wrapper);
+            }
+
+            if (removed > 0) player.SetArrayItems("my_vehicles", kept);
+            return removed;
+        }
+
+        /// <summary>Reads a reference field; the game's literal null becomes an empty string.</summary>
+        private static string ReferenceId(SiiUnit unit, string name)
+        {
+            var attribute = unit.GetAttribute(name);
+            return attribute == null ? string.Empty : attribute.Value.AsReferenceId();
         }
 
         /// <summary>Unit ids referenced by driver_ai assignments.</summary>

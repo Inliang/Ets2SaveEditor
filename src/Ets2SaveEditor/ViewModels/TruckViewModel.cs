@@ -84,7 +84,7 @@ namespace Ets2SaveEditor.ViewModels
             bool available = false;
             if (_sf != null)
             {
-                var preview = FleetCopyDeleter.PreviewCopies(_sf.Document);
+                var preview = FleetDuplicator.PreviewCopies(_sf.Document);
                 available = preview.TrucksDeleted > 0 || preview.TrailersDeleted > 0;
             }
 
@@ -157,7 +157,7 @@ namespace Ets2SaveEditor.ViewModels
                 return;
             }
 
-            var preview = FleetCopyDeleter.PreviewCopies(_sf.Document);
+            var preview = FleetDuplicator.PreviewCopies(_sf.Document);
             if (preview.TrucksDeleted == 0 && preview.TrailersDeleted == 0)
             {
                 CopyMessage = "没有找到需要删除的副本。";
@@ -165,7 +165,11 @@ namespace Ets2SaveEditor.ViewModels
             }
 
             string message =
-                "将删除 " + preview.TrucksDeleted + " 辆卡车副本、" + preview.TrailersDeleted + " 辆挂车副本。\n\n" +
+                "将删除 " + preview.TrucksDeleted + " 辆卡车副本、" + preview.TrailersDeleted + " 辆挂车副本" +
+                (preview.WrappersDeleted > 0
+                    ? "，并清理 " + preview.WrappersDeleted + " 个多余记录"
+                    : string.Empty) +
+                "。\n\n" +
                 "这些是旧版本工具复制出来的副本（原件保留），删除后不可撤销。\n" +
                 "建议先备份存档（或另存为一份）再执行删除。\n\n" +
                 "确认删除吗？";
@@ -178,7 +182,7 @@ namespace Ets2SaveEditor.ViewModels
 
             try
             {
-                var report = FleetCopyDeleter.DeleteCopies(_sf.Document);
+                var report = FleetDuplicator.DeleteCopies(_sf.Document);
                 CopyMessage = report.Summary;
                 Refresh();
             }

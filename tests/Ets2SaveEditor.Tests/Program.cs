@@ -5637,6 +5637,42 @@ namespace Ets2SaveEditor.Tests
                 "trailer_utilization_log : _nameless.1.0006.0002 {\n" +
                 " entries: 0\n total_driven_distance_km: 0\n" +
                 " total_transported_cargoes: 0\n total_transported_weight: 0\n}\n" +
+                "player_vehicles : _nameless.1.0008.0001 {\n" +
+                " vehicle: _nameless.1.0001.0001\n" +
+                " stored_vehicle_placement: (0, 0, 0) (1; 0, 0, 0)\n" +
+                " stored_vehicle_city: null\n stored_vehicle_country: null\n" +
+                " trailer: null\n stored_trailer_placements: 0\n stored_trailer_attached: false\n}\n" +
+                "player_vehicles : _nameless.1.0008.0002 {\n" +
+                " vehicle: _nameless.1.0001.0001\n" +
+                " stored_vehicle_placement: (0, 0, 0) (1; 0, 0, 0)\n" +
+                " stored_vehicle_city: null\n stored_vehicle_country: null\n" +
+                " trailer: null\n stored_trailer_placements: 0\n stored_trailer_attached: false\n}\n" +
+                "player_vehicles : _nameless.1.0008.0003 {\n" +
+                " vehicle: null\n" +
+                " stored_vehicle_placement: (0, 0, 0) (1; 0, 0, 0)\n" +
+                " stored_vehicle_city: null\n stored_vehicle_country: null\n" +
+                " trailer: null\n stored_trailer_placements: 0\n stored_trailer_attached: false\n}\n" +
+                "player_vehicles : _nameless.1.0008.0004 {\n" +
+                " vehicle: null\n" +
+                " stored_vehicle_placement: (0, 0, 0) (1; 0, 0, 0)\n" +
+                " stored_vehicle_city: null\n stored_vehicle_country: null\n" +
+                " trailer: null\n stored_trailer_placements: 0\n stored_trailer_attached: false\n}\n" +
+                "player_vehicles : _nameless.1.0008.0005 {\n" +
+                " vehicle: _nameless.1.0001.0002\n" +
+                " stored_vehicle_placement: (0, 0, 0) (1; 0, 0, 0)\n" +
+                " stored_vehicle_city: null\n stored_vehicle_country: null\n" +
+                " trailer: null\n stored_trailer_placements: 0\n stored_trailer_attached: false\n}\n" +
+                "player_vehicles : _nameless.1.0008.0006 {\n" +
+                " vehicle: null\n" +
+                " stored_vehicle_placement: (0, 0, 0) (1; 0, 0, 0)\n" +
+                " stored_vehicle_city: null\n stored_vehicle_country: null\n" +
+                " trailer: _nameless.1.0002.0002\n" +
+                " stored_trailer_placements: 0\n stored_trailer_attached: false\n}\n" +
+                "player_vehicles : _nameless.1.0008.0007 {\n" +
+                " vehicle: null\n" +
+                " stored_vehicle_placement: (0, 0, 0) (1; 0, 0, 0)\n" +
+                " stored_vehicle_city: null\n stored_vehicle_country: null\n" +
+                " trailer: null\n stored_trailer_placements: 0\n stored_trailer_attached: false\n}\n" +
                 "driver_ai : driver.1 {\n assigned_truck: null\n assigned_trailer: null\n}\n" +
                 "player : _nameless.1.0007.0001 {\n" +
                 " trucks: 2\n" +
@@ -5650,7 +5686,15 @@ namespace Ets2SaveEditor.Tests
                 " trailer_utilization_logs[1]: _nameless.1.0006.0002\n" +
                 " trailer_defs: 2\n" +
                 " trailer_defs[0]: _nameless.1.0004.0001\n trailer_defs[1]: _nameless.1.0004.0002\n" +
-                " my_vehicles: 0\n drivers: 0\n}\n" +
+                " my_vehicles: 6\n" +
+                " my_vehicles[0]: _nameless.1.0008.0002\n" +
+                " my_vehicles[1]: _nameless.1.0008.0003\n" +
+                " my_vehicles[2]: _nameless.1.0008.0004\n" +
+                " my_vehicles[3]: _nameless.1.0008.0005\n" +
+                " my_vehicles[4]: _nameless.1.0008.0006\n" +
+                " my_vehicles[5]: _nameless.1.0008.0007\n" +
+                " assigned_vehicles: _nameless.1.0008.0001\n" +
+                " drivers: 0\n}\n" +
                 "}\n";
 
             string dir = CreateTempDir("fleet_delete");
@@ -5703,6 +5747,24 @@ namespace Ets2SaveEditor.Tests
                   sf.Document.GetUnitById("_nameless.1.0004.0001") != null,
                   "原车的配件、共用配件与原 trailer_def 保留");
 
+            var myVehicles = Ids(player, "my_vehicles");
+            Check(myVehicles.Count == 3,
+                  "player.my_vehicles 长度恢复为 3（三个模式槽位）");
+            Check(sf.Document.GetUnitById("_nameless.1.0008.0001") != null &&
+                  sf.Document.GetUnitById("_nameless.1.0008.0002") != null &&
+                  sf.Document.GetUnitById("_nameless.1.0008.0003") != null &&
+                  sf.Document.GetUnitById("_nameless.1.0008.0004") != null,
+                  "指向真实车辆的模式槽位包装完全未被修改或删除");
+            Check(sf.Document.GetUnitById("_nameless.1.0008.0001").GetReference("vehicle") == "_nameless.1.0001.0001" &&
+                  player.GetReference("assigned_vehicles") == "_nameless.1.0008.0001",
+                  "assigned_vehicles 指向的包装原样保留");
+            Check(sf.Document.GetUnitById("_nameless.1.0008.0005") == null &&
+                  sf.Document.GetUnitById("_nameless.1.0008.0006") == null &&
+                  sf.Document.GetUnitById("_nameless.1.0008.0007") == null,
+                  "指向被删副本的多余包装与失效的空包装已删除");
+            Check(report.WrappersDeleted >= 2,
+                  "删除报告统计了清理掉的包装数量");
+
             var slots = garage.GetArrayItems("vehicles");
             Check(slots.Count == 5 && string.IsNullOrEmpty(slots[1].AsReferenceId()),
                   "车库车位槽位恢复为 null，长度不变");
@@ -5727,6 +5789,7 @@ namespace Ets2SaveEditor.Tests
             var player2 = sf2.Document.GetFirstByType("player");
             Check(Ids(player2, "trucks").Count == 1 && Ids(player2, "trailers").Count == 1 &&
                   Ids(player2, "trailer_defs").Count == 1 &&
+                  Ids(player2, "my_vehicles").Count == 3 &&
                   sf2.Document.GetUnitById("_nameless.1.0001.0001") != null &&
                   sf2.Document.GetUnitById("_nameless.1.0002.0001") != null &&
                   sf2.Document.GetUnitById("_nameless.1.0001.0002") == null,

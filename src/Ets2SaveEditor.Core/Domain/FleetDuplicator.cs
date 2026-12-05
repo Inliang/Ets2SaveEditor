@@ -183,6 +183,28 @@ namespace Ets2SaveEditor.Core.Domain
             return result;
         }
 
+        /// <summary>
+        /// Removes the copies that older versions of the editor created.
+        /// <para>
+        /// 详见 <see cref="FleetCopyDeleter"/>：会同时清理副本车/挂车、它们专属的
+        /// 日志与配件、只被副本用过的克隆 trailer_def，以及多余�� player_vehicles。
+        /// </para>
+        /// </summary>
+        /// <param name="doc">Document to clean up.</param>
+        /// <returns>What was removed.</returns>
+        public static CopyDeletionReport DeleteCopies(SiiDocument doc)
+        {
+            return FleetCopyDeleter.DeleteCopies(doc);
+        }
+
+        /// <summary>Counts the copies <see cref="DeleteCopies"/> would remove.</summary>
+        /// <param name="doc">Document to inspect.</param>
+        /// <returns>How many trucks and trailers would be removed.</returns>
+        public static CopyDeletionReport PreviewCopies(SiiDocument doc)
+        {
+            return FleetCopyDeleter.PreviewCopies(doc);
+        }
+
         /// <summary>Validates that the source unit really belongs to this document.</summary>
         private static SiiUnit RequireSourceUnit(SiiDocument doc, SiiUnit unit, string expectedType)
         {
