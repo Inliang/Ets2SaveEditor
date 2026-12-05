@@ -95,8 +95,12 @@ namespace Ets2SaveEditor.Core.Domain
         /// <para>
         /// 工具给每个副本新建一条空日志：<c>history_age: 0</c> 且没有统计条目。
         /// 游戏自己写的日志里 <c>history_age</c> 要么是 nil（没有记录），要么是正数
-        /// （车龄），而且多半带统计条目 —— 所以「history_age 恰好为 0 且统计为空」
-        /// 只可能来自我们的工具。
+        /// （车龄）—— 实测 4 份纯游戏自写存档里只有 7 / 14 / nil，从不写 0。
+        /// 所以「history_age 恰好为 0」是本工具独占的指纹。
+        /// </para>
+        /// <para>
+        /// 若将来游戏改了这条语义（开始写 0），判据会失效 —— 那种情况下宁可漏删，
+        /// 也不能把原车当成副本删掉。
         /// </para>
         /// </summary>
         private static bool IsToolWrittenProfitLog(SiiUnit log)

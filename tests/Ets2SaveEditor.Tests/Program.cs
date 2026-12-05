@@ -5288,19 +5288,19 @@ namespace Ets2SaveEditor.Tests
                 "vehicle_accessory : _nameless.1.0002.0004 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "profit_log : _nameless.1.0005.0001 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
                 "profit_log : _nameless.1.0005.0002 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
                 "profit_log : _nameless.1.0005.0003 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
                 "profit_log : _nameless.1.0005.0004 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
                 "profit_log : _nameless.1.0005.0005 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
                 "profit_log : _nameless.1.0005.0006 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
                 "profit_log : _nameless.1.0005.0007 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0005 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0006 {\n" +
