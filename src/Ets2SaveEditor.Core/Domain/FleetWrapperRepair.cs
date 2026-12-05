@@ -71,9 +71,19 @@ namespace Ets2SaveEditor.Core.Domain
         /// <summary>
         /// Finds the units in <paramref name="ids"/> that look like copies made
         /// by the editor and are not referenced by any player_vehicles wrapper.
+        /// <para>
+        /// <paramref name="ids"/> 必须是**玩家自有**的车 / 挂车 id（来自
+        /// <c>player.trucks</c> / <c>player.trailers</c>）。这是「空车牌 = 工具
+        /// 复制的库存车」这一推断成立的前提：游戏给自有车的车牌从不为空
+        /// （8 份存档实测自有车空牌恒为 0），空车牌只属于经销商库存车
+        /// （<c>used_truck_offer.truck</c> 指向的那些），而库存车不在玩家清单里。
+        /// 因此玩家清单里的空牌一定是工具把库存车复制成了自有车 —— 无论车队里
+        /// 有几辆空牌，都按副本处理（哪怕找不到同族的有牌原型车，它也仍然是
+        /// 非法状态，补牌比留空好）。
+        /// </para>
         /// </summary>
         /// <param name="doc">Document holding the units.</param>
-        /// <param name="ids">Unit ids taken from player.trucks / player.trailers.</param>
+        /// <param name="ids">Unit ids taken from player.trucks / player.trailers (owned units only).</param>
         /// <param name="covered">Ids already referenced by a wrapper.</param>
         /// <param name="isTrailer">True for trailers, false for trucks.</param>
         public static List<string> DetectCopyCandidates(

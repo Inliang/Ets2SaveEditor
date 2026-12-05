@@ -5239,7 +5239,10 @@ namespace Ets2SaveEditor.Tests
                 " accessories: 1\n accessories[0]: _nameless.1.0002.0004\n}\n" +
                 "vehicle : _nameless.1.0001.0006 {\n" +
                 " license_plate: \"\"\n license_plate_type: truck\n" +
-                " accessories: 0\n}\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0002.0005\n}\n" +
+                "vehicle : _nameless.1.0001.0007 {\n" +
+                " license_plate: \"\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0002.0006\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0001 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0002 {\n" +
@@ -5248,12 +5251,17 @@ namespace Ets2SaveEditor.Tests
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0004 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.1.0002.0005 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.1.0002.0006 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "player : _nameless.1.0003.0001 {\n" +
-                " trucks: 6\n" +
+                " trucks: 7\n" +
                 " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
                 " trucks[2]: _nameless.1.0001.0003\n trucks[3]: _nameless.1.0001.0004\n" +
                 " trucks[4]: _nameless.1.0001.0005\n trucks[5]: _nameless.1.0001.0006\n" +
-                " truck_profit_logs: 6\n" +
+                " trucks[6]: _nameless.1.0001.0007\n" +
+                " truck_profit_logs: 7\n" +
                 " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
                 " my_vehicles: 0\n drivers: 0\n}\n" +
                 "}\n";
@@ -5267,16 +5275,22 @@ namespace Ets2SaveEditor.Tests
             var player = sf.Document.GetFirstByType("player");
 
             var report = FleetDuplicator.RepairCopyLicensePlates(sf.Document);
-            Check(report.LicensePlatesRepaired == 2 && report.EmptyPlatesFilled == 2,
-                  "修复了 2 个被改坏的车牌并给 2 辆空车牌副本补上车牌");
+            Check(report.LicensePlatesRepaired == 2 && report.EmptyPlatesFilled == 3,
+                  "修复了 2 个被改坏的车牌并给 3 辆空车牌副本补上车牌");
 
-            string filledFirst = sf.Document.GetUnitById("_nameless.1.0001.0003").GetString("license_plate");
-            string filledSecond = sf.Document.GetUnitById("_nameless.1.0001.0006").GetString("license_plate");
-            Check(!string.IsNullOrEmpty(filledFirst) && !string.IsNullOrEmpty(filledSecond) &&
-                  filledFirst != filledSecond &&
-                  LicensePlateRules.IsValidLicensePlate(filledFirst) &&
-                  LicensePlateRules.IsValidLicensePlate(filledSecond),
-                  "两辆以上空牌副本都会被补牌，且车牌互不重复、格式合法");
+            var filledPlates = new List<string>();
+            foreach (string id in new[] { "_nameless.1.0001.0003", "_nameless.1.0001.0006", "_nameless.1.0001.0007" })
+            {
+                filledPlates.Add(sf.Document.GetUnitById(id).GetString("license_plate"));
+            }
+            var existingPlates = sf.Document.GetUnitsByType("vehicle")
+                .Select(v => v.GetString("license_plate"))
+                .Where(p => !string.IsNullOrEmpty(p) && !filledPlates.Contains(p))
+                .ToList();
+            Check(filledPlates.All(p => !string.IsNullOrEmpty(p) && LicensePlateRules.IsValidLicensePlate(p)) &&
+                  filledPlates.Count == filledPlates.Distinct(StringComparer.Ordinal).Count() &&
+                  existingPlates.All(p => !filledPlates.Contains(p)),
+                  "3 辆空牌副本全部被补牌，车牌互不重复且不与原有车牌冲突");
 
             string firstBroken = sf.Document.GetUnitById("_nameless.1.0001.0002").GetString("license_plate");
             string secondBroken = sf.Document.GetUnitById("_nameless.1.0001.0005").GetString("license_plate");
@@ -5314,6 +5328,8 @@ namespace Ets2SaveEditor.Tests
                   "保存后的文本没有被改坏的车牌标记");
             Check(!HasInvalidLicensePlate(sf.Document),
                   "修复后所有非空车牌都通过格式校验");
+            Check(!HasEmptyOwnedPlate(sf.Document) && CountDuplicatePlates(sf.Document) == 0,
+                  "修复后所有自有车车牌非空且唯一");
 
             return failures;
         }
