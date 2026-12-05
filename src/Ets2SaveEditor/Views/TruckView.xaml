@@ -33,6 +33,9 @@
                     <Button Content="修复车牌" Margin="12,0,0,0" IsEnabled="{Binding CanRepair}"
                             Command="{Binding RepairPlatesCommand}"
                             ToolTip="修复旧版工具复制出来的副本车牌（被写坏的占位文本 / 空车牌）"/>
+                    <Button Content="删除副本" Margin="8,0,0,0" IsEnabled="{Binding CanDeleteCopies}"
+                            Command="{Binding DeleteCopiesCommand}"
+                            ToolTip="删除旧版本工具复制出来的副本车与副本挂车（原件保留，操作不可撤销）"/>
                     <TextBlock VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"
                                Foreground="{StaticResource MutedBrush}" Text="{Binding CopyMessage}"/>
                 </StackPanel>

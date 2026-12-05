@@ -1,0 +1,386 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Ets2SaveEditor.Core.Common;
+using Ets2SaveEditor.Core.Sii.Model;
+
+namespace Ets2SaveEditor.Core.Domain
+{
+    /// <summary>
+    /// Result of <see cref="FleetCopyDeleter.DeleteCopies"/>.
+    /// </summary>
+    public sealed class CopyDeletionReport
+    {
+        /// <summary>Number of copied trucks that were removed.</summary>
+        public int TrucksDeleted { get; internal set; }
+
+        /// <summary>Number of copied trailers that were removed.</summary>
+        public int TrailersDeleted { get; internal set; }
+
+        /// <summary>Number of player_vehicles wrappers that were removed.</summary>
+        public int WrappersDeleted { get; internal set; }
+
+        /// <summary>Number of trailer definitions that became unused.</summary>
+        public int TrailerDefinitionsDeleted { get; internal set; }
+
+        /// <summary>Human-readable summary for the UI.</summary>
+        public string Summary
+        {
+            get
+            {
+                if (TrucksDeleted == 0 && TrailersDeleted == 0)
+                {
+                    return "没有找到需要删除的副本。";
+                }
+
+                var sb = new System.Text.StringBuilder();
+                sb.Append("已删除 ");
+                sb.Append(TrucksDeleted.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                sb.Append(" 辆卡车副本、");
+                sb.Append(TrailersDeleted.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                sb.Append(" 辆挂车副本，车库与玩家清单已恢复一致。");
+
+                if (WrappersDeleted > 0)
+                {
+                    sb.Append("同时清理了 ");
+                    sb.Append(WrappersDeleted.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    sb.Append(" 个多余的车辆记录。");
+                }
+
+                return sb.ToString();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Removes the copies that older versions of the editor created.
+    /// <para>
+    /// A copy is recognised by the same facts the repair feature uses: it
+    /// shares its configuration with another unit (same accessory set / same
+    /// trailer definition) and its license plate is the one-character variant
+    /// of that unit's plate — or it has no plate at all, which no game vehicle
+    /// has. Originals are never touched.
+    /// </para>
+    /// <para>
+    /// Everything the copy owns is removed as well: the vehicle / trailer unit,
+    /// its profit log / usage log, the accessories only it referenced and the
+    /// trailer definitions only it used. Driver assignments, garage drivers and
+    /// the player's driver list are never modified.
+    /// </para>
+    /// </summary>
+    public static class FleetCopyDeleter
+    {
+        /// <summary>
+        /// Counts the copies that <see cref="DeleteCopies"/> would remove
+        /// without changing anything.
+        /// </summary>
+        public static CopyDeletionReport PreviewCopies(SiiDocument doc)
+        {
+            var report = new CopyDeletionReport();
+            if (doc == null) return report;
+
+            var player = doc.GetFirstByType(Constants.PlayerType);
+            if (player == null) return report;
+
+            var trucks = FleetWrapperRepair.DetectCopyCandidates(
+                doc, ReferenceIds(player, "trucks"), new HashSet<string>(StringComparer.Ordinal), false);
+            var trailers = FleetWrapperRepair.DetectCopyCandidates(
+                doc, ReferenceIds(player, "trailers"), new HashSet<string>(StringComparer.Ordinal), true);
+
+            var busy = CollectDriverAssignments(doc);
+            trucks.RemoveAll(id => busy.Contains(id));
+            trailers.RemoveAll(id => busy.Contains(id));
+
+            report.TrucksDeleted = trucks.Count;
+            report.TrailersDeleted = trailers.Count;
+            return report;
+        }
+
+        /// <summary>
+        /// Removes the copies from the save: the ids leave the player lists and
+        /// the garages, the units and everything only they referenced are
+        /// deleted.
+        /// </summary>
+        /// <param name="doc">Document to clean up.</param>
+        /// <returns>What was removed.</returns>
+        public static CopyDeletionReport DeleteCopies(SiiDocument doc)
+        {
+            var report = new CopyDeletionReport();
+            if (doc == null) return report;
+
+            var player = doc.GetFirstByType(Constants.PlayerType);
+            if (player == null) return report;
+
+            var truckIds = ReferenceIds(player, "trucks");
+            var profitLogIds = ReferenceIds(player, "truck_profit_logs");
+            var trailerIds = ReferenceIds(player, "trailers");
+            var utilizationLogIds = ReferenceIds(player, "trailer_utilization_logs");
+
+            var trucks = FleetWrapperRepair.DetectCopyCandidates(
+                doc, truckIds, new HashSet<string>(StringComparer.Ordinal), false);
+            var trailers = FleetWrapperRepair.DetectCopyCandidates(
+                doc, trailerIds, new HashSet<string>(StringComparer.Ordinal), true);
+
+            // 被司机占用的副本不删：driver_ai 的引用不能悬空。
+            var busy = CollectDriverAssignments(doc);
+            trucks.RemoveAll(id => busy.Contains(id));
+            trailers.RemoveAll(id => busy.Contains(id));
+
+            var doomedUnits = new HashSet<string>(StringComparer.Ordinal);
+            var doomedDefinitions = new HashSet<string>(StringComparer.Ordinal);
+
+            for (int i = truckIds.Count - 1; i >= 0; i--)
+            {
+                string vehicleId = truckIds[i];
+                if (!trucks.Contains(vehicleId)) continue;
+
+                if (i < profitLogIds.Count && !string.IsNullOrEmpty(profitLogIds[i]))
+                {
+                    doomedUnits.Add(profitLogIds[i]);
+                }
+
+                RemoveAt(player, "trucks", i);
+                if (i < profitLogIds.Count) RemoveAt(player, "truck_profit_logs", i);
+
+                ClearGarageSlot(doc, "vehicles", vehicleId);
+                doomedUnits.Add(vehicleId);
+                report.TrucksDeleted++;
+            }
+
+            for (int i = trailerIds.Count - 1; i >= 0; i--)
+            {
+                string trailerId = trailerIds[i];
+                if (!trailers.Contains(trailerId)) continue;
+
+                if (i < utilizationLogIds.Count && !string.IsNullOrEmpty(utilizationLogIds[i]))
+                {
+                    doomedUnits.Add(utilizationLogIds[i]);
+                }
+
+                string definition = doc.GetUnitById(trailerId)?.GetReference("trailer_definition") ?? string.Empty;
+                if (!string.IsNullOrEmpty(definition)) doomedDefinitions.Add(definition);
+
+                RemoveAt(player, "trailers", i);
+                if (i < utilizationLogIds.Count) RemoveAt(player, "trailer_utilization_logs", i);
+
+                RemoveFromGarageList(doc, "trailers", trailerId);
+                doomedUnits.Add(trailerId);
+                report.TrailersDeleted++;
+            }
+
+            // 配件：只有被这些副本独占引用时才删除（先收集，删除副本后再判断）。
+            var accessoryCandidates = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string id in doomedUnits)
+            {
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+
+                foreach (var item in unit.GetArrayItems("accessories"))
+                {
+                    string accessoryId = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(accessoryId)) accessoryCandidates.Add(accessoryId);
+                }
+            }
+
+            // 先删副本与它们的日志，再判断附属 unit 是否还有人引用。
+            foreach (string id in doomedUnits)
+            {
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+                doc.RemoveUnit(unit);
+            }
+
+            // 配件：没人引用才删（被原车共用的必须保留）。
+            foreach (string id in accessoryCandidates)
+            {
+                if (IsUnitReferenced(doc, id)) continue;
+
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+                doc.RemoveUnit(unit);
+            }
+
+            // 克隆出来的 trailer_def：副本删掉后没人引用了，连带从
+            // player.trailer_defs[] 注销（共享的原定义不动）。
+            foreach (string id in doomedDefinitions)
+            {
+                // 只被副本用过的克隆定义：删掉副本后没人引用了，连带从
+                // player.trailer_defs[] 注销（共享给原挂车的定义不动）。
+                if (IsReferencedByTrailer(doc, id)) continue;
+
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+
+                doc.RemoveUnit(unit);
+                RemoveFromArray(player, "trailer_defs", id);
+                report.TrailerDefinitionsDeleted++;
+            }
+
+            // 清理旧版本塞进来的多余 player_vehicles 包装：只移除指向被删副本的。
+            report.WrappersDeleted = RemoveWrappersFor(doc, player, doomedUnits);
+
+            doc.InvalidateIndex();
+            return report;
+        }
+
+        /// <summary>
+        /// Removes the player_vehicles wrappers that point at the deleted
+        /// copies. Wrappers of real vehicles are never touched.
+        /// </summary>
+        private static int RemoveWrappersFor(SiiDocument doc, SiiUnit player, HashSet<string> deletedIds)
+        {
+            int removed = 0;
+
+            foreach (var wrapper in doc.GetUnitsByType("player_vehicles"))
+            {
+                string vehicleId = wrapper.GetReference("vehicle");
+                string trailerId = wrapper.GetReference("trailer");
+
+                bool pointsAtCopy =
+                    (!string.IsNullOrEmpty(vehicleId) && deletedIds.Contains(vehicleId)) ||
+                    (!string.IsNullOrEmpty(trailerId) && deletedIds.Contains(trailerId));
+                if (!pointsAtCopy) continue;
+
+                RemoveFromArray(player, "my_vehicles", wrapper.Id);
+
+                string assigned = player.GetReference("assigned_vehicles");
+                if (string.Equals(assigned, wrapper.Id, StringComparison.Ordinal))
+                {
+                    player.SetScalar("assigned_vehicles", new ReferenceValue("null"));
+                }
+
+                doc.RemoveUnit(wrapper);
+                removed++;
+            }
+
+            return removed;
+        }
+
+        /// <summary>Unit ids referenced by driver_ai assignments.</summary>
+        private static HashSet<string> CollectDriverAssignments(SiiDocument doc)
+        {
+            var result = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var driver in doc.GetUnitsByType("driver_ai"))
+            {
+                string truck = driver.GetReference("assigned_truck");
+                if (!string.IsNullOrEmpty(truck)) result.Add(truck);
+
+                string trailer = driver.GetReference("assigned_trailer");
+                if (!string.IsNullOrEmpty(trailer)) result.Add(trailer);
+            }
+
+            return result;
+        }
+
+        /// <summary>Whether any trailer still uses the given trailer definition.</summary>
+        private static bool IsReferencedByTrailer(SiiDocument doc, string definitionId)
+        {
+            if (string.IsNullOrEmpty(definitionId)) return false;
+
+            foreach (var trailer in doc.GetUnitsByType(Constants.TrailerType))
+            {
+                string definition = trailer.GetReference("trailer_definition");
+                if (string.Equals(definition, definitionId, StringComparison.Ordinal)) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>Whether any unit still references the given id.</summary>
+        private static bool IsUnitReferenced(SiiDocument doc, string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null || unit.Id == id) continue;
+
+                foreach (var attribute in unit.Attributes)
+                {
+                    if (attribute?.Value == null) continue;
+
+                    if (attribute.Value is ReferenceValue reference)
+                    {
+                        if (string.Equals(reference.TargetId, id, StringComparison.Ordinal)) return true;
+                        continue;
+                    }
+
+                    if (attribute.Value is ArrayValue array)
+                    {
+                        foreach (var item in array.Items)
+                        {
+                            if (item is ReferenceValue itemReference &&
+                                string.Equals(itemReference.TargetId, id, StringComparison.Ordinal))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Sets the given slot of a garage's vehicle array back to null.</summary>
+        private static void ClearGarageSlot(SiiDocument doc, string arrayName, string unitId)
+        {
+            foreach (var garage in doc.GetUnitsByType(Constants.GarageType))
+            {
+                var items = garage.GetArrayItems(arrayName);
+                bool changed = false;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (!string.Equals(items[i].AsReferenceId(), unitId, StringComparison.Ordinal)) continue;
+                    items[i] = new ReferenceValue("null");
+                    changed = true;
+                }
+                if (changed) garage.SetArrayItems(arrayName, items);
+            }
+        }
+
+        /// <summary>Removes an entry from a garage's variable length array.</summary>
+        private static void RemoveFromGarageList(SiiDocument doc, string arrayName, string unitId)
+        {
+            foreach (var garage in doc.GetUnitsByType(Constants.GarageType))
+            {
+                var items = garage.GetArrayItems(arrayName);
+                int removed = items.RemoveAll(item =>
+                    string.Equals(item.AsReferenceId(), unitId, StringComparison.Ordinal));
+                if (removed > 0) garage.SetArrayItems(arrayName, items);
+            }
+        }
+
+        /// <summary>Removes one entry of a player array.</summary>
+        private static void RemoveAt(SiiUnit player, string arrayName, int index)
+        {
+            var items = player.GetArrayItems(arrayName);
+            if (index < 0 || index >= items.Count) return;
+
+            items.RemoveAt(index);
+            player.SetArrayItems(arrayName, items);
+        }
+
+        /// <summary>Removes every occurrence of an id from a player array.</summary>
+        private static void RemoveFromArray(SiiUnit player, string arrayName, string id)
+        {
+            var items = player.GetArrayItems(arrayName);
+            int removed = items.RemoveAll(item =>
+                string.Equals(item.AsReferenceId(), id, StringComparison.Ordinal));
+            if (removed > 0) player.SetArrayItems(arrayName, items);
+        }
+
+        /// <summary>Reads the unit ids of an array attribute.</summary>
+        private static List<string> ReferenceIds(SiiUnit unit, string name)
+        {
+            var result = new List<string>();
+            foreach (var item in unit.GetArrayItems(name))
+            {
+                string id = item.AsReferenceId();
+                if (!string.IsNullOrEmpty(id)) result.Add(id);
+            }
+            return result;
+        }
+    }
+}

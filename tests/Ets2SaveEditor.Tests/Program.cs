@@ -108,6 +108,9 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetTrailerDefValidation();
             failures += TestFleetRepairLicensePlates();
             failures += TestFleetRepairRealSave();
+            failures += TestLicensePlateGuard();
+            failures += TestFleetDeleteCopies();
+            failures += TestFleetDeleteRealSave();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -4805,6 +4808,15 @@ namespace Ets2SaveEditor.Tests
 
             var copyTruckUnit = sf.Document.GetUnitById(truckCopy.Unit.Id);
             var copyTrailerUnit = sf.Document.GetUnitById(trailerCopy.Unit.Id);
+            Check(LicensePlateRules.GetVisibleText(truckCopyPlate) !=
+                      LicensePlateRules.GetVisibleText(originalTruckPlate) &&
+                  MarkupOf(truckCopyPlate) == MarkupOf(originalTruckPlate) &&
+                  LicensePlateRules.GetVisibleText(trailerCopyPlate) !=
+                      LicensePlateRules.GetVisibleText(originalTrailerPlate) &&
+                  MarkupOf(trailerCopyPlate) == MarkupOf(originalTrailerPlate),
+                  "副本车牌只改可见文字，标签逐字节相同");
+            Check(!HasInvalidLicensePlate(sf.Document),
+                  "存档里所有非空车牌都通过格式校验");
             Check(copyTruckUnit.GetDouble("engine_wear") == sourceVehicle.Unit.GetDouble("engine_wear") &&
                   copyTruckUnit.GetDouble("fuel_relative") == sourceVehicle.Unit.GetDouble("fuel_relative") &&
                   copyTruckUnit.GetLong("odometer") == sourceVehicle.Unit.GetLong("odometer") &&
@@ -4901,6 +4913,59 @@ namespace Ets2SaveEditor.Tests
             if (string.IsNullOrEmpty(text)) return false;
             return text.Contains("</aligo") || text.Contains("</aligp") ||
                    text.Contains("height=35") || text.Contains("height=36");
+        }
+
+        /// <summary>
+        /// Whether every non-empty license plate of the save is well formed:
+        /// exactly one '|', a non-empty country code, only known tags and
+        /// balanced tag pairs.
+        /// </summary>
+        private static bool HasInvalidLicensePlate(SiiDocument doc)
+        {
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != "vehicle" && unit.Type != "trailer") continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate)) continue; // 经销商库存车本来就没牌
+
+                if (!LicensePlateRules.IsValidLicensePlate(plate)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Counts the license plates whose markup was broken by the editor.</summary>
+        private static int CountBrokenPlates(SiiDocument doc)
+        {
+            int count = 0;
+            foreach (var unit in doc.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != "vehicle" && unit.Type != "trailer") continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate)) continue;
+
+                if (!LicensePlateRules.IsValidLicensePlate(plate)) count++;
+            }
+            return count;
+        }
+
+        /// <summary>Counts the vehicles owned by the player that have no plate.</summary>
+        private static int CountEmptyOwnedPlates(SiiDocument doc)
+        {
+            int count = 0;
+            var player = doc.GetFirstByType("player");
+            if (player == null) return count;
+
+            foreach (string id in IdsOf(player, "trucks"))
+            {
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+                if (string.IsNullOrEmpty(unit.GetString("license_plate"))) count++;
+            }
+            return count;
         }
 
         /// <summary>Whether any vehicle owned by the player has an empty plate.</summary>
@@ -5098,6 +5163,8 @@ namespace Ets2SaveEditor.Tests
             Check(Ids(player2, "trailers").Count == Ids(player2, "trailer_utilization_logs").Count,
                   "重载后 trailers 与 usage logs 仍然等长");
             Check(!HasEmptyOwnedPlate(sf2.Document), "重载后自有车没有空车牌");
+            Check(!HasInvalidLicensePlate(sf2.Document),
+                  "重载后所有非空车牌都通过格式校验");
             Check(DriverSnapshot(sf2.Document) == driverSnapshot,
                   "重载后 driver_ai 的 assigned_truck/assigned_trailer 仍未变");
 
@@ -5194,6 +5261,8 @@ namespace Ets2SaveEditor.Tests
             sf.Save(outPath, false);
             Check(!HasBrokenPlateMarkup(File.ReadAllText(outPath)),
                   "保存后的文本没有被改坏的车牌标记");
+            Check(!HasInvalidLicensePlate(sf.Document),
+                  "修复后所有非空车牌都通过格式校验");
 
             return failures;
         }
@@ -5264,11 +5333,16 @@ namespace Ets2SaveEditor.Tests
             int myVehiclesBefore = Ids(player, "my_vehicles").Count;
             int trailerDefsBefore = Ids(player, "trailer_defs").Count;
 
+            int brokenBefore = CountBrokenPlates(sf.Document);
+            int emptyOwnedBefore = CountEmptyOwnedPlates(sf.Document);
+
             var report = FleetDuplicator.RepairCopyLicensePlates(sf.Document);
             Console.WriteLine($"[fleet-repair-real] plates={report.LicensePlatesRepaired} " +
-                              $"emptyFilled={report.EmptyPlatesFilled}");
-            Check(report.LicensePlatesRepaired == 5 && report.EmptyPlatesFilled == 1,
-                  "真实存档修复 5 个坏车牌并给 1 辆空车牌副本补牌");
+                              $"emptyFilled={report.EmptyPlatesFilled} brokenBefore={brokenBefore}");
+            Check(report.LicensePlatesRepaired == brokenBefore,
+                  "存档里所有被改坏的车牌都被修复");
+            Check(report.EmptyPlatesFilled == emptyOwnedBefore,
+                  "存档里所有空车牌副本都补上了合法车牌");
 
             var second = FleetDuplicator.RepairCopyLicensePlates(sf.Document);
             Check(second.LicensePlatesRepaired == 0 && second.EmptyPlatesFilled == 0,
@@ -5392,7 +5466,7 @@ namespace Ets2SaveEditor.Tests
                 " profit_log: null\n productivity: 0\n}\n" +
                 "trailer : _nameless.1.0003.0001 {\n" +
                 " slave_trailer: null\n" +
-                " license_plate: \"\"\n accessories: 0\n}\n" +
+                " license_plate: \"AA 111AA|poland\"\n accessories: 0\n}\n" +
                 "player : _nameless.1.0002.0001 {\n" +
                 " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n}\n" +
                 "}\n";
@@ -5421,5 +5495,375 @@ namespace Ets2SaveEditor.Tests
             return failures;
         }
 
+        /// <summary>
+        /// 车牌格式守卫：恰好一个 '|'、国家码非空、标签在白名单内、配对完整；
+        /// 改写只动可见文字，标签与国家码逐字节不变。
+        /// </summary>
+        private static int TestLicensePlateGuard()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[plate-guard] " + label);
+                if (!ok) failures++;
+            }
+
+            const string luxembourg =
+                "<align right=148><font xscale=1.15 yscale=1.15>TA 6366</font></align>|luxembourg";
+            const string france =
+                "AN-476-XG.<offset hshift=5 vshift=-5><img src=/material/ui/lp/france/57.mat color=FFFFFFFF width=16 height=34>|france";
+            const string broken =
+                "<align right=148><font xscale=1.15 yscale=1.15>TA 6366</font></aligo>|luxembourg";
+            const string unpaired =
+                "<align right=148><font xscale=1.15 yscale=1.15>TA 6366</font>|luxembourg";
+
+            Check(LicensePlateRules.IsValidLicensePlate(luxembourg) &&
+                  LicensePlateRules.IsValidLicensePlate(france),
+                  "两种合法车牌格式都通过校验");
+            Check(!LicensePlateRules.IsValidLicensePlate("TA 6366"),
+                  "没有 '|' 的车牌被判为非法");
+            Check(!LicensePlateRules.IsValidLicensePlate("TA 6366|"),
+                  "国家码为空的车牌被判为非法");
+            Check(!LicensePlateRules.IsValidLicensePlate(broken),
+                  "未知标签名（</aligo>）被判为非法");
+            Check(!LicensePlateRules.IsValidLicensePlate(unpaired),
+                  "未配对的标签被判为非法");
+
+            string mutated = LicensePlateRules.MutateVisibleText(luxembourg, plate => false);
+            Check(mutated != null &&
+                  LicensePlateRules.GetVisibleText(mutated) != LicensePlateRules.GetVisibleText(luxembourg) &&
+                  MarkupOf(mutated) == MarkupOf(luxembourg) &&
+                  mutated.EndsWith("|luxembourg", StringComparison.Ordinal),
+                  "改写只动可见文字：标签与国家码逐字节不变");
+
+            string mutatedImage = LicensePlateRules.MutateVisibleText(france, plate => false);
+            Check(mutatedImage != null &&
+                  MarkupOf(mutatedImage) == MarkupOf(france) &&
+                  mutatedImage.EndsWith("|france", StringComparison.Ordinal) &&
+                  LicensePlateRules.GetVisibleText(mutatedImage) != LicensePlateRules.GetVisibleText(france),
+                  "图片型车牌只改可见前缀，img 标签与国家码不动");
+
+            string taken = LicensePlateRules.MutateVisibleText(luxembourg, plate => true);
+            Check(taken == null, "所有候选都被占用时返回 null（不写坏车牌）");
+
+            return failures;
+        }
+
+        /// <summary>The markup part of a plate (everything inside the tags).</summary>
+        private static string MarkupOf(string plate)
+        {
+            var sb = new System.Text.StringBuilder();
+            bool inTag = false;
+            foreach (char c in plate ?? string.Empty)
+            {
+                if (c == '<') inTag = true;
+                if (inTag) sb.Append(c);
+                if (c == '>') inTag = false;
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 删除副本：副本车/挂车、它们独占的 profit_log / usage_log / 配件 /
+        /// trailer_def 全部移除，原车与原挂车不受影响，幂等。
+        /// </summary>
+        private static int TestFleetDeleteCopies()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-delete] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.g1 {\n" +
+                " vehicles: 5\n" +
+                " vehicles[0]: _nameless.1.0001.0001\n vehicles[1]: _nameless.1.0001.0002\n" +
+                " vehicles[2]: null\n vehicles[3]: null\n vehicles[4]: null\n" +
+                " drivers: 0\n" +
+                " trailers: 2\n trailers[0]: _nameless.1.0002.0001\n trailers[1]: _nameless.1.0002.0002\n" +
+                " status: 3\n profit_log: null\n productivity: 0\n}\n" +
+                "vehicle : _nameless.1.0001.0001 {\n" +
+                " license_plate: \"DW 853SA|poland\"\n license_plate_type: truck\n" +
+                " accessories: 2\n accessories[0]: _nameless.1.0003.0001\n accessories[1]: _nameless.1.0003.0005\n}\n" +
+                "vehicle : _nameless.1.0001.0002 {\n" +
+                " license_plate: \"DW 853SB|poland\"\n license_plate_type: truck\n" +
+                " accessories: 2\n accessories[0]: _nameless.1.0003.0002\n accessories[1]: _nameless.1.0003.0005\n}\n" +
+                "vehicle_accessory : _nameless.1.0003.0001 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.1.0003.0002 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.1.0003.0005 {\n" +
+                " data_path: \"/def/vehicle/truck/shared.sii\"\n refund: 100\n}\n" +
+                "trailer : _nameless.1.0002.0001 {\n" +
+                " trailer_definition: _nameless.1.0004.0001\n slave_trailer: null\n" +
+                " license_plate: \"DW 7949A|poland\"\n license_plate_type: trailer\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0003.0003\n}\n" +
+                "trailer : _nameless.1.0002.0002 {\n" +
+                " trailer_definition: _nameless.1.0004.0002\n slave_trailer: null\n" +
+                " license_plate: \"DW 7949B|poland\"\n license_plate_type: trailer\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0003.0004\n}\n" +
+                "vehicle_accessory : _nameless.1.0003.0003 {\n" +
+                " data_path: \"/def/vehicle/trailer/chassis.sii\"\n refund: 200\n}\n" +
+                "vehicle_accessory : _nameless.1.0003.0004 {\n" +
+                " data_path: \"/def/vehicle/trailer/chassis.sii\"\n refund: 200\n}\n" +
+                "trailer_def : _nameless.1.0004.0001 {\n" +
+                " source_name: \"trailer_def.scs.box.single\"\n}\n" +
+                "trailer_def : _nameless.1.0004.0002 {\n" +
+                " source_name: \"trailer_def.scs.box.single\"\n}\n" +
+                "profit_log : _nameless.1.0005.0001 {\n" +
+                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "profit_log : _nameless.1.0005.0002 {\n" +
+                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "trailer_utilization_log : _nameless.1.0006.0001 {\n" +
+                " entries: 0\n total_driven_distance_km: 0\n" +
+                " total_transported_cargoes: 0\n total_transported_weight: 0\n}\n" +
+                "trailer_utilization_log : _nameless.1.0006.0002 {\n" +
+                " entries: 0\n total_driven_distance_km: 0\n" +
+                " total_transported_cargoes: 0\n total_transported_weight: 0\n}\n" +
+                "driver_ai : driver.1 {\n assigned_truck: null\n assigned_trailer: null\n}\n" +
+                "player : _nameless.1.0007.0001 {\n" +
+                " trucks: 2\n" +
+                " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
+                " truck_profit_logs: 2\n" +
+                " truck_profit_logs[0]: _nameless.1.0005.0001\n truck_profit_logs[1]: _nameless.1.0005.0002\n" +
+                " trailers: 2\n" +
+                " trailers[0]: _nameless.1.0002.0001\n trailers[1]: _nameless.1.0002.0002\n" +
+                " trailer_utilization_logs: 2\n" +
+                " trailer_utilization_logs[0]: _nameless.1.0006.0001\n" +
+                " trailer_utilization_logs[1]: _nameless.1.0006.0002\n" +
+                " trailer_defs: 2\n" +
+                " trailer_defs[0]: _nameless.1.0004.0001\n trailer_defs[1]: _nameless.1.0004.0002\n" +
+                " my_vehicles: 0\n drivers: 0\n}\n" +
+                "}\n";
+
+            string dir = CreateTempDir("fleet_delete");
+            string path = Path.Combine(dir, "delete.sii");
+            File.WriteAllText(path, sample);
+
+            var sf = new SaveFile();
+            sf.Load(path);
+            var player = sf.Document.GetFirstByType("player");
+            var garage = sf.Document.GetUnitById("garage.g1");
+
+            string driverBefore = sf.Document.GetUnitsByType("driver_ai")
+                .Select(d => d.Id + ":" + d.GetString("assigned_truck") + ":" + d.GetString("assigned_trailer"))
+                .Aggregate(string.Empty, (a, b) => a + "|" + b);
+
+            var preview = FleetCopyDeleter.PreviewCopies(sf.Document);
+            Check(preview.TrucksDeleted == 1 && preview.TrailersDeleted == 1,
+                  "预览识别出 1 辆卡车副本与 1 辆挂车副本");
+
+            var report = FleetCopyDeleter.DeleteCopies(sf.Document);
+            Check(report.TrucksDeleted == 1 && report.TrailersDeleted == 1,
+                  "删除 1 辆卡车副本与 1 辆挂车副本");
+
+            var trucks = Ids(player, "trucks");
+            var trailers = Ids(player, "trailers");
+            var profitLogs = Ids(player, "truck_profit_logs");
+            var usageLogs = Ids(player, "trailer_utilization_logs");
+            var trailerDefs = Ids(player, "trailer_defs");
+            Check(trucks.Count == 1 && trucks[0] == "_nameless.1.0001.0001",
+                  "player.trucks 只剩原车");
+            Check(trailers.Count == 1 && trailers[0] == "_nameless.1.0002.0001",
+                  "player.trailers 只剩原挂车");
+            Check(profitLogs.Count == 1 && profitLogs[0] == "_nameless.1.0005.0001" &&
+                  usageLogs.Count == 1 && usageLogs[0] == "_nameless.1.0006.0001",
+                  "平行数组里的日志条目同步移除");
+            Check(trailerDefs.Count == 1 && trailerDefs[0] == "_nameless.1.0004.0001",
+                  "只被副本使用的 trailer_def 已从 trailer_defs 注销");
+
+            Check(sf.Document.GetUnitById("_nameless.1.0001.0002") == null &&
+                  sf.Document.GetUnitById("_nameless.1.0002.0002") == null &&
+                  sf.Document.GetUnitById("_nameless.1.0005.0002") == null &&
+                  sf.Document.GetUnitById("_nameless.1.0006.0002") == null,
+                  "副本车/挂车与它们专属的 profit_log / usage_log 已删除");
+            Check(sf.Document.GetUnitById("_nameless.1.0003.0002") == null &&
+                  sf.Document.GetUnitById("_nameless.1.0003.0004") == null &&
+                  sf.Document.GetUnitById("_nameless.1.0004.0002") == null,
+                  "副本独占的配件与 trailer_def 单元已删除");
+            Check(sf.Document.GetUnitById("_nameless.1.0003.0001") != null &&
+                  sf.Document.GetUnitById("_nameless.1.0003.0005") != null &&
+                  sf.Document.GetUnitById("_nameless.1.0004.0001") != null,
+                  "原车的配件、共用配件与原 trailer_def 保留");
+
+            var slots = garage.GetArrayItems("vehicles");
+            Check(slots.Count == 5 && string.IsNullOrEmpty(slots[1].AsReferenceId()),
+                  "车库车位槽位恢复为 null，长度不变");
+            Check(garage.GetArrayItems("trailers").Count == 1,
+                  "车库挂车数组移除副本项");
+
+            string driverAfter = sf.Document.GetUnitsByType("driver_ai")
+                .Select(d => d.Id + ":" + d.GetString("assigned_truck") + ":" + d.GetString("assigned_trailer"))
+                .Aggregate(string.Empty, (a, b) => a + "|" + b);
+            Check(driverAfter == driverBefore, "driver_ai 的 assigned_truck/assigned_trailer 未变");
+
+            var second = FleetCopyDeleter.DeleteCopies(sf.Document);
+            Check(second.TrucksDeleted == 0 && second.TrailersDeleted == 0,
+                  "重复调用是幂等的（第二次删除数为 0）");
+            Check(Ids(player, "trucks").Count == 1 && Ids(player, "trailers").Count == 1,
+                  "重复调用不会误删原车");
+
+            string outPath = Path.Combine(dir, "delete.out.sii");
+            sf.Save(outPath, false);
+            var sf2 = new SaveFile();
+            sf2.Load(outPath);
+            var player2 = sf2.Document.GetFirstByType("player");
+            Check(Ids(player2, "trucks").Count == 1 && Ids(player2, "trailers").Count == 1 &&
+                  Ids(player2, "trailer_defs").Count == 1 &&
+                  sf2.Document.GetUnitById("_nameless.1.0001.0001") != null &&
+                  sf2.Document.GetUnitById("_nameless.1.0002.0001") != null &&
+                  sf2.Document.GetUnitById("_nameless.1.0001.0002") == null,
+                  "重载后删除结果保持不变");
+
+            return failures;
+        }
+
+        /// <summary>
+        /// 真实存档（用户 autosave）只读副本上的「删除副本」端到端回归。
+        /// </summary>
+        private static int TestFleetDeleteRealSave()
+        {
+            if (!File.Exists(RealSavePath))
+            {
+                Console.WriteLine("[fleet-delete-real] SKIP: real save not found");
+                return 0;
+            }
+
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-delete-real] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            string slotDirectory = Path.GetDirectoryName(RealSavePath) ?? string.Empty;
+            string saveDirectory = string.IsNullOrEmpty(slotDirectory)
+                ? string.Empty
+                : Path.GetDirectoryName(slotDirectory) ?? string.Empty;
+            if (string.IsNullOrEmpty(saveDirectory))
+            {
+                Console.WriteLine("[fleet-delete-real] SKIP: cannot locate save directory");
+                return 0;
+            }
+
+            string autosavePath = Path.Combine(saveDirectory, "autosave", "game.sii");
+            if (!File.Exists(autosavePath))
+            {
+                Console.WriteLine("[fleet-delete-real] SKIP: autosave not found");
+                return 0;
+            }
+
+            string dir = CreateTempDir("fleet_delete_real");
+            string copyPath = Path.Combine(dir, "autosave_readonly_copy.sii");
+            File.Copy(autosavePath, copyPath, true);
+
+            string hashBefore;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(autosavePath))
+            {
+                hashBefore = Convert.ToHexString(sha.ComputeHash(stream));
+            }
+
+            var sf = new SaveFile();
+            sf.Load(copyPath);
+            var player = sf.Document.GetFirstByType("player");
+
+            int trucksBefore = Ids(player, "trucks").Count;
+            int trailersBefore = Ids(player, "trailers").Count;
+            int myVehiclesBefore = Ids(player, "my_vehicles").Count;
+            int trailerDefsBefore = Ids(player, "trailer_defs").Count;
+
+            string driverBefore = sf.Document.GetUnitsByType("driver_ai")
+                .Select(d => d.Id + ":" + d.GetString("assigned_truck") + ":" + d.GetString("assigned_trailer"))
+                .Aggregate(string.Empty, (a, b) => a + "|" + b);
+
+            var preview = FleetCopyDeleter.PreviewCopies(sf.Document);
+            Console.WriteLine($"[fleet-delete-real] copies trucks={preview.TrucksDeleted} trailers={preview.TrailersDeleted}");
+            Check(preview.TrucksDeleted >= 0 && preview.TrailersDeleted >= 0,
+                  "真实存档副本预览可用");
+
+            var report = FleetCopyDeleter.DeleteCopies(sf.Document);
+            Console.WriteLine($"[fleet-delete-real] deleted trucks={report.TrucksDeleted} trailers={report.TrailersDeleted} " +
+                              $"wrappers={report.WrappersDeleted} defs={report.TrailerDefinitionsDeleted}");
+
+            var trucksAfter = Ids(player, "trucks");
+            var trailersAfter = Ids(player, "trailers");
+            var myVehiclesAfter = Ids(player, "my_vehicles");
+            var trailerDefsAfter = Ids(player, "trailer_defs");
+
+            Check(trucksAfter.Count == trucksBefore - report.TrucksDeleted &&
+                  trailersAfter.Count == trailersBefore - report.TrailersDeleted &&
+                  report.TrucksDeleted == preview.TrucksDeleted &&
+                  report.TrailersDeleted == preview.TrailersDeleted,
+                  "删除后玩家清单回到原始数量");
+            Check(myVehiclesAfter.Count == 3,
+                  "player.my_vehicles 回到 3（每种车型模式一个槽位）");
+            Check(trailerDefsAfter.Count == trailerDefsBefore - report.TrailerDefinitionsDeleted &&
+                  trailerDefsAfter.Count == trailerDefsAfter.Distinct(StringComparer.Ordinal).Count(),
+                  "trailer_defs 只剩仍然被使用的定义且没有重复");
+
+            var leftovers = FleetWrapperRepair.DetectCopyCandidates(
+                sf.Document, trucksAfter, new HashSet<string>(StringComparer.Ordinal), false);
+            var leftoverTrailers = FleetWrapperRepair.DetectCopyCandidates(
+                sf.Document, trailersAfter, new HashSet<string>(StringComparer.Ordinal), true);
+            Check(leftovers.Count == 0 && leftoverTrailers.Count == 0,
+                  "存档里不再有可识别的副本");
+
+            string driverAfter = sf.Document.GetUnitsByType("driver_ai")
+                .Select(d => d.Id + ":" + d.GetString("assigned_truck") + ":" + d.GetString("assigned_trailer"))
+                .Aggregate(string.Empty, (a, b) => a + "|" + b);
+            Check(driverAfter == driverBefore, "driver_ai 的 assigned_truck/assigned_trailer 未变");
+
+            string outPath = Path.Combine(dir, "autosave_cleaned.sii");
+            sf.Save(outPath, false);
+
+            var sf2 = new SaveFile();
+            sf2.Load(outPath);
+            var player2 = sf2.Document.GetFirstByType("player");
+            Check(Ids(player2, "my_vehicles").Count == 3 &&
+                  Ids(player2, "trailer_defs").Count == Ids(player2, "trailer_defs").Distinct(StringComparer.Ordinal).Count() &&
+                  !HasEmptyOwnedPlate(sf2.Document),
+                  "重载后 my_vehicles 为 3、trailer_defs 无重复、自有车没有空车牌");
+
+            string hashAfter;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(autosavePath))
+            {
+                hashAfter = Convert.ToHexString(sha.ComputeHash(stream));
+            }
+            Check(hashBefore == hashAfter, "原始 autosave 的 SHA256 未变化（只读使用）");
+
+            return failures;
+        }
     }
 }

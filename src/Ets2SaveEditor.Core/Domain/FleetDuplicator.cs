@@ -106,6 +106,9 @@ namespace Ets2SaveEditor.Core.Domain
             var player = RequirePlayer(doc);
             RequireParallelArrays(player, "trailers", "trailer_utilization_logs");
 
+            // 挂车同样要求有合法车牌：游戏解析不了空车牌或坏标记的车牌。
+            RequireLicensePlate(sourceUnit);
+
             // trailer_def 与原挂车共享：既不克隆 def 单元，也不追加 trailer_defs。
             string definitionId = RequireSharedTrailerDefinition(sourceUnit);
 
@@ -309,13 +312,12 @@ namespace Ets2SaveEditor.Core.Domain
 
         /// <summary>
         /// Gives the copy a plate that differs from every plate currently in
-        /// the document while preserving the <c>|country</c> suffix. An empty
-        /// plate (an unregistered stock vehicle) stays empty.
+        /// the document while preserving the <c>|country</c> suffix.
         /// <para>
-        /// 未上牌的车用的是 HTML 占位文本（如
-        /// <c>&lt;align ...&gt;TA 6366&lt;/font&gt;&lt;/align&gt;</c>）。这种车牌
-        /// 只能改「可见文字」，改标签或属性会写坏标记，游戏解析车牌失败
-        /// （game.log 里的 "Failed to decompose license plate"）甚至崩溃。
+        /// 只有「可见文字」可以被改写：标签内部（&lt;align&gt;…&lt;/align&gt;、
+        /// &lt;img …&gt; 等）与国家码一个字节都不动 —— 改坏标签会让游戏解析车牌失败
+        /// （game.log: "Failed to decompose license plate:"），这也是旧版本工具
+        /// 造成副本闪退的真正原因。
         /// </para>
         /// </summary>
         private static void AssignUniqueLicensePlate(SiiDocument doc, SiiUnit clone)
@@ -334,84 +336,23 @@ namespace Ets2SaveEditor.Core.Domain
             }
             used.Add(current);
 
-            int pipe = current.IndexOf('|');
-            string body = pipe >= 0 ? current.Substring(0, pipe) : current;
-            string suffix = pipe >= 0 ? current.Substring(pipe) : string.Empty;
-
-            // HTML 占位车牌：只改可见文字，绝不动标记。
-            if (body.IndexOf('<') >= 0)
+            string mutated = LicensePlateRules.MutateVisibleText(current, plate => used.Contains(plate));
+            if (mutated == null)
             {
-                string text = FleetWrapperRepair.ExtractVisibleText(body);
-                if (string.IsNullOrEmpty(text)) return; // 图片车牌没有可改的文字
-
-                string mutated = MutateVisibleText(text, used, suffix);
-                if (mutated == null) return;
-
-                clone.SetScalarPreserveStyle("license_plate", mutated + suffix);
+                // 纯图片车牌没有可改的可见文字：保持原样，但必须是合法格式。
+                if (!LicensePlateRules.IsValidLicensePlate(current))
+                {
+                    throw new InvalidOperationException("车牌格式不合法，无法复制这辆车。");
+                }
                 return;
             }
 
-            char[] chars = body.ToCharArray();
-            for (int pos = chars.Length - 1; pos >= 0; pos--)
+            if (!LicensePlateRules.IsValidLicensePlate(mutated))
             {
-                char original = chars[pos];
-                if (!IsAsciiAlphaNumeric(original)) continue;
-
-                for (int delta = 1; delta < 36; delta++)
-                {
-                    char candidate = MutateChar(original, delta);
-                    if (candidate == original) continue;
-
-                    chars[pos] = candidate;
-                    string plate = new string(chars) + suffix;
-                    if (!used.Contains(plate))
-                    {
-                        clone.SetScalarPreserveStyle("license_plate", plate);
-                        return;
-                    }
-                }
-
-                chars[pos] = original;
+                throw new InvalidOperationException("车牌格式不合法，拒绝写入。");
             }
 
-            // 车牌全是空格/符号等极端情况：追加序号保证唯一。
-            for (int n = 1; ; n++)
-            {
-                string plate = body + n.ToString(CultureInfo.InvariantCulture) + suffix;
-                if (!used.Contains(plate))
-                {
-                    clone.SetScalarPreserveStyle("license_plate", plate);
-                    return;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Changes the last letter or digit of the visible plate text so that
-        /// the plate stays unique. Returns null when nothing unique could be built.
-        /// </summary>
-        private static string MutateVisibleText(string text, HashSet<string> used, string suffix)
-        {
-            char[] chars = text.ToCharArray();
-            for (int pos = chars.Length - 1; pos >= 0; pos--)
-            {
-                char original = chars[pos];
-                if (!IsAsciiAlphaNumeric(original)) continue;
-
-                for (int delta = 1; delta < 36; delta++)
-                {
-                    char candidate = MutateChar(original, delta);
-                    if (candidate == original) continue;
-
-                    chars[pos] = candidate;
-                    string plate = new string(chars) + suffix;
-                    if (!used.Contains(plate)) return new string(chars);
-                }
-
-                chars[pos] = original;
-            }
-
-            return null;
+            clone.SetScalarPreserveStyle("license_plate", mutated);
         }
 
         /// <summary>Returns whether the character is an ASCII letter or digit.</summary>
@@ -463,9 +404,15 @@ namespace Ets2SaveEditor.Core.Domain
         private static void RequireLicensePlate(SiiUnit vehicle)
         {
             string plate = vehicle.GetString("license_plate");
-            if (!string.IsNullOrEmpty(plate)) return;
+            if (string.IsNullOrEmpty(plate))
+            {
+                throw new InvalidOperationException("该车没有车牌（经销商库存车），无法复制。");
+            }
 
-            throw new InvalidOperationException("该车没有车牌（经销商库存车），无法复制。");
+            if (!LicensePlateRules.IsValidLicensePlate(plate))
+            {
+                throw new InvalidOperationException("该车车牌格式不合法，无法复制。");
+            }
         }
 
         /// <summary>

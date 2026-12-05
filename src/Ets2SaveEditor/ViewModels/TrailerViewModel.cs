@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Ets2SaveEditor.Core.Domain;
 using Ets2SaveEditor.Core.Domain.TypedUnits;
+using Ets2SaveEditor.Services;
 
 namespace Ets2SaveEditor.ViewModels
 {
@@ -17,6 +18,8 @@ namespace Ets2SaveEditor.ViewModels
 
         private SaveFile? _sf;
 
+        private readonly DialogService _dialogs = new DialogService();
+
         public void LoadFrom(SaveFile sf)
         {
             _sf = sf;
@@ -25,8 +28,11 @@ namespace Ets2SaveEditor.ViewModels
         }
         public void ApplyToModel() { }
 
-        /// <summary>是否可以修复副本（需要先打开存档）。</summary>
+        /// <summary>是否可以修复副本车牌（需要先打开存档）。</summary>
         public bool CanRepair => _sf != null;
+
+        /// <summary>是否有可删除的副本（没有副本时按钮禁用）。</summary>
+        public bool CanDeleteCopies { get; private set; }
 
         private void Refresh()
         {
@@ -63,6 +69,23 @@ namespace Ets2SaveEditor.ViewModels
             {
                 Items = new ObservableCollection<Trailer>(all);
             }
+
+            UpdateDeleteAvailability();
+        }
+
+        /// <summary>刷新「删除副本」按钮的可用状态。</summary>
+        private void UpdateDeleteAvailability()
+        {
+            bool available = false;
+            if (_sf != null)
+            {
+                var preview = FleetCopyDeleter.PreviewCopies(_sf.Document);
+                available = preview.TrucksDeleted > 0 || preview.TrailersDeleted > 0;
+            }
+
+            if (CanDeleteCopies == available) return;
+            CanDeleteCopies = available;
+            OnPropertyChanged(nameof(CanDeleteCopies));
         }
 
         /// <summary>
@@ -105,6 +128,47 @@ namespace Ets2SaveEditor.ViewModels
             catch (Exception ex)
             {
                 CopyMessage = "复制失败：" + ex.Message;
+            }
+        }
+
+        /// <summary>删除旧版本工具复制出来的副本（破坏性操作，删除前必须确认）。</summary>
+        [RelayCommand]
+        private void DeleteCopies()
+        {
+            if (_sf == null)
+            {
+                CopyMessage = "请先打开一个存档文件。";
+                return;
+            }
+
+            var preview = FleetCopyDeleter.PreviewCopies(_sf.Document);
+            if (preview.TrucksDeleted == 0 && preview.TrailersDeleted == 0)
+            {
+                CopyMessage = "没有找到需要删除的副本。";
+                return;
+            }
+
+            string message =
+                "将删除 " + preview.TrucksDeleted + " 辆卡车副本、" + preview.TrailersDeleted + " 辆挂车副本。\n\n" +
+                "这些是旧版本工具复制出来的副本（原件保留），删除后不可撤销。\n" +
+                "建议先备份存档（或另存为一份）再执行删除。\n\n" +
+                "确认删除吗？";
+
+            if (!_dialogs.Confirm(message, "删除副本"))
+            {
+                CopyMessage = "已取消删除副本。";
+                return;
+            }
+
+            try
+            {
+                var report = FleetCopyDeleter.DeleteCopies(_sf.Document);
+                CopyMessage = report.Summary;
+                Refresh();
+            }
+            catch (Exception ex)
+            {
+                CopyMessage = "删除失败：" + ex.Message;
             }
         }
 
