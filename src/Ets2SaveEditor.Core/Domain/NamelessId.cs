@@ -64,6 +64,16 @@ namespace Ets2SaveEditor.Core.Domain
         /// Parses the three hexadecimal groups of a nameless id into a single
         /// 48-bit number.
         /// </summary>
+        /// <summary>
+        /// Parses a nameless id into its 48-bit number, or null when the id is
+        /// not a nameless id. Used to tell which of two units is older.
+        /// </summary>
+        public static ulong? ParseValue(string id)
+        {
+            ulong value;
+            return TryParse(id, out value) ? value : (ulong?)null;
+        }
+
         private static bool TryParse(string id, out ulong value)
         {
             value = 0;

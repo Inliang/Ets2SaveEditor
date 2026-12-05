@@ -113,10 +113,10 @@ namespace Ets2SaveEditor.Core.Domain
             var player = doc.GetFirstByType(Constants.PlayerType);
             if (player == null) return report;
 
-            var trucks = FleetWrapperRepair.DetectCopyCandidates(
-                doc, ReferenceIds(player, "trucks"), new HashSet<string>(StringComparer.Ordinal), false);
-            var trailers = FleetWrapperRepair.DetectCopyCandidates(
-                doc, ReferenceIds(player, "trailers"), new HashSet<string>(StringComparer.Ordinal), true);
+            // 只删「能被证明是副本」的单元：车牌形态之外的证据（空牌 / 工具写的
+            // profit_log / 克隆出来的 trailer_def）+ 工具侧清单。
+            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false);
+            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true);
 
             var busy = CollectDriverAssignments(doc);
             trucks.RemoveAll(id => busy.Contains(id));
@@ -159,10 +159,10 @@ namespace Ets2SaveEditor.Core.Domain
             var trailerIds = ReferenceIds(player, "trailers");
             var utilizationLogIds = ReferenceIds(player, "trailer_utilization_logs");
 
-            var trucks = FleetWrapperRepair.DetectCopyCandidates(
-                doc, truckIds, new HashSet<string>(StringComparer.Ordinal), false);
-            var trailers = FleetWrapperRepair.DetectCopyCandidates(
-                doc, trailerIds, new HashSet<string>(StringComparer.Ordinal), true);
+            // 只删「能被证明是副本」的单元：车牌形态之外的证据（空牌 / 工具写的
+            // profit_log / 克隆出来的 trailer_def）+ 工具侧清单。
+            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false);
+            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true);
 
             MergeKnownCopies(doc, player, knownCopyIds, trucks, trailers);
 

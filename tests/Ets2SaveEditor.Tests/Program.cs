@@ -114,6 +114,7 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetRepairThenDelete();
             failures += TestFleetOrderIndependence();
             failures += TestFleetOrderRealSave();
+            failures += TestFleetDoesNotDeleteOriginals();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -4694,7 +4695,7 @@ namespace Ets2SaveEditor.Tests
                 "trailer_def : _nameless.250.c491.68a8 {\n" +
                 " source_name: \"trailer_def.scs.box.single\"\n}\n" +
                 "profit_log : _nameless.250.c6a2.f5b8 {\n" +
-                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "trailer_utilization_log : _nameless.250.c6a2.f6c8 {\n" +
                 " entries: 0\n total_driven_distance_km: 0\n" +
                 " total_transported_cargoes: 0\n total_transported_weight: 0\n}\n" +
@@ -4936,6 +4937,38 @@ namespace Ets2SaveEditor.Tests
                 if (!LicensePlateRules.IsValidLicensePlate(plate)) return true;
             }
             return false;
+        }
+
+        /// <summary>
+        /// Marks a vehicle as an editor-made copy by giving its profit log the
+        /// <c>history_age</c> field the tool writes (the game never writes it).
+        /// </summary>
+        private static void MarkTruckAsToolCopy(SiiDocument doc, SiiUnit player, string vehicleId)
+        {
+            var trucks = IdsOf(player, "trucks");
+            var logs = IdsOf(player, "truck_profit_logs");
+
+            int index = trucks.IndexOf(vehicleId);
+            if (index < 0 || index >= logs.Count) return;
+
+            var log = doc.GetUnitById(logs[index]);
+            log?.SetScalar("history_age", 0L);
+        }
+
+        /// <summary>
+        /// Points a trailer at a cloned definition unit (same source name, new
+        /// unit id) — exactly what old versions of the editor produced.
+        /// </summary>
+        private static void CloneTrailerDefinitionForTest(SiiDocument doc, SiiUnit trailer, string newDefinitionId)
+        {
+            string definitionId = trailer.GetReference("trailer_definition");
+            var definition = doc.GetUnitById(definitionId);
+            if (definition == null) return;
+
+            var clone = definition.CloneUnit();
+            clone.Id = newDefinitionId;
+            doc.AddUnit(clone);
+            trailer.SetScalar("trailer_definition", new ReferenceValue(newDefinitionId));
         }
 
         /// <summary>Counts the duplicated non-empty license plates of the whole document.</summary>
@@ -5254,6 +5287,20 @@ namespace Ets2SaveEditor.Tests
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0004 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "profit_log : _nameless.1.0005.0001 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                "profit_log : _nameless.1.0005.0002 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                "profit_log : _nameless.1.0005.0003 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                "profit_log : _nameless.1.0005.0004 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                "profit_log : _nameless.1.0005.0005 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                "profit_log : _nameless.1.0005.0006 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
+                "profit_log : _nameless.1.0005.0007 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0005 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0006 {\n" +
@@ -5265,6 +5312,10 @@ namespace Ets2SaveEditor.Tests
                 " trucks[4]: _nameless.1.0001.0005\n trucks[5]: _nameless.1.0001.0006\n" +
                 " trucks[6]: _nameless.1.0001.0007\n" +
                 " truck_profit_logs: 7\n" +
+                " truck_profit_logs[0]: _nameless.1.0005.0001\n truck_profit_logs[1]: _nameless.1.0005.0002\n" +
+                " truck_profit_logs[2]: _nameless.1.0005.0003\n truck_profit_logs[3]: _nameless.1.0005.0004\n" +
+                " truck_profit_logs[4]: _nameless.1.0005.0005\n truck_profit_logs[5]: _nameless.1.0005.0006\n" +
+                " truck_profit_logs[6]: _nameless.1.0005.0007\n" +
                 " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
                 " my_vehicles: 0\n drivers: 0\n}\n" +
                 "}\n";
@@ -5276,6 +5327,10 @@ namespace Ets2SaveEditor.Tests
             var sf = new SaveFile();
             sf.Load(path);
             var player = sf.Document.GetFirstByType("player");
+
+            // 给工具复制出来的车打上「工具写的 profit_log」指纹（history_age 字段）。
+            MarkTruckAsToolCopy(sf.Document, player, "_nameless.1.0001.0002");
+            MarkTruckAsToolCopy(sf.Document, player, "_nameless.1.0001.0005");
 
             var report = FleetDuplicator.RepairCopyLicensePlates(sf.Document);
             Check(report.LicensePlatesRepaired == 2 && report.EmptyPlatesFilled == 3,
@@ -5774,9 +5829,9 @@ namespace Ets2SaveEditor.Tests
                 " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
                 " my_vehicles: 0\n drivers: 0\n}\n" +
                 "profit_log : _nameless.1.0004.0001 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "profit_log : _nameless.1.0004.0002 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "}\n";
 
             var doc = SiiParser.Parse(sample, BuiltInSiiSchema.Instance);
@@ -5887,11 +5942,11 @@ namespace Ets2SaveEditor.Tests
                 "trailer_def : _nameless.1.0004.0002 {\n" +
                 " source_name: \"trailer_def.scs.box.single\"\n}\n" +
                 "profit_log : _nameless.1.0005.0001 {\n" +
-                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "profit_log : _nameless.1.0005.0002 {\n" +
-                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "profit_log : _nameless.1.0005.0003 {\n" +
-                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "trailer_utilization_log : _nameless.1.0006.0001 {\n" +
                 " entries: 0\n total_driven_distance_km: 0\n" +
                 " total_transported_cargoes: 0\n total_transported_weight: 0\n}\n" +
@@ -5968,6 +6023,10 @@ namespace Ets2SaveEditor.Tests
             sf.Load(path);
             var player = sf.Document.GetFirstByType("player");
             var garage = sf.Document.GetUnitById("garage.g1");
+
+            // 工具写的 profit_log（history_age）+ 克隆出来的 trailer_def —— 两者都是
+            // 「能被证明是副本」的证据，游戏自己写的存档不会出现。
+            MarkTruckAsToolCopy(sf.Document, player, "_nameless.1.0001.0002");
 
             string driverBefore = sf.Document.GetUnitsByType("driver_ai")
                 .Select(d => d.Id + ":" + d.GetString("assigned_truck") + ":" + d.GetString("assigned_trailer"))
@@ -6248,9 +6307,9 @@ namespace Ets2SaveEditor.Tests
                 "vehicle_accessory : _nameless.1.0002.0002 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "profit_log : _nameless.1.0003.0001 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "profit_log : _nameless.1.0003.0002 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "player : _nameless.1.0004.0001 {\n" +
                 " trucks: 2\n" +
                 " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
@@ -6267,6 +6326,9 @@ namespace Ets2SaveEditor.Tests
             var sf = new SaveFile();
             sf.Load(path);
             var player = sf.Document.GetFirstByType("player");
+
+            // 工具写的 profit_log（history_age）—— 与车牌形态无关的副本指纹。
+            MarkTruckAsToolCopy(sf.Document, player, "_nameless.1.0001.0002");
 
             // 先修复车牌：副本的坏标记被修好，识别特征随之消失。
             var repair = FleetDuplicator.RepairCopyLicensePlates(sf.Document);
@@ -6358,11 +6420,11 @@ namespace Ets2SaveEditor.Tests
                 "vehicle_accessory : _nameless.1.0002.0003 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "profit_log : _nameless.1.0003.0001 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "profit_log : _nameless.1.0003.0002 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "profit_log : _nameless.1.0003.0003 {\n stats_data: 0\n" +
-                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n\n}\n" +
                 "player : _nameless.1.0004.0001 {\n" +
                 " trucks: 3\n" +
                 " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
@@ -6382,6 +6444,7 @@ namespace Ets2SaveEditor.Tests
             var sfB = new SaveFile();
             sfB.Load(pathB);
             var playerB = sfB.Document.GetFirstByType("player");
+            MarkTruckAsToolCopy(sfB.Document, playerB, "_nameless.1.0001.0002");
 
             var ledgerB = new CopyLedger(Path.Combine(dir, "ledger_b.json"));
             var repairB = FleetDuplicator.RepairCopyLicensePlates(sfB.Document);
@@ -6402,6 +6465,7 @@ namespace Ets2SaveEditor.Tests
             var sfA = new SaveFile();
             sfA.Load(pathA);
             var playerA = sfA.Document.GetFirstByType("player");
+            MarkTruckAsToolCopy(sfA.Document, playerA, "_nameless.1.0001.0002");
 
             var ledgerA = new CopyLedger(Path.Combine(dir, "ledger_a.json"));
             var previewA = FleetDuplicator.PreviewCopies(sfA.Document, ledgerA.KnownCopies(pathA));
@@ -6556,6 +6620,111 @@ namespace Ets2SaveEditor.Tests
                 hashAfter = Convert.ToHexString(sha.ComputeHash(stream));
             }
             Check(hashBefore == hashAfter, "崩溃样本原文件的 SHA256 未变化（只读使用）");
+
+            return failures;
+        }
+        /// <summary>
+        /// 不得误删原车：两辆配置完全相同、都是原车、车牌恰好差一字符 —— 游戏允许
+        /// 玩家拥有多辆同款车，这种组合绝不能被当成副本删除。
+        /// </summary>
+        private static int TestFleetDoesNotDeleteOriginals()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-nosafe] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.g1 {\n" +
+                " vehicles: 2\n" +
+                " vehicles[0]: _nameless.2.0001.0001\n vehicles[1]: _nameless.2.0001.0002\n" +
+                " drivers: 0\n trailers: 2\n" +
+                " trailers[0]: _nameless.2.0002.0001\n trailers[1]: _nameless.2.0002.0002\n" +
+                " status: 3\n profit_log: null\n productivity: 0\n}\n" +
+                "vehicle : _nameless.2.0001.0001 {\n" +
+                " license_plate: \"DW 853SA|poland\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.2.0003.0001\n}\n" +
+                "vehicle : _nameless.2.0001.0002 {\n" +
+                " license_plate: \"DW 853SB|poland\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.2.0003.0002\n}\n" +
+                "vehicle_accessory : _nameless.2.0003.0001 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.2.0003.0002 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "trailer : _nameless.2.0002.0001 {\n" +
+                " trailer_definition: _nameless.2.0004.0001\n slave_trailer: null\n" +
+                " license_plate: \"DWR V567|poland\"\n license_plate_type: trailer\n" +
+                " accessories: 1\n accessories[0]: _nameless.2.0005.0001\n}\n" +
+                "trailer : _nameless.2.0002.0002 {\n" +
+                " trailer_definition: _nameless.2.0004.0001\n slave_trailer: null\n" +
+                " license_plate: \"DWR V568|poland\"\n license_plate_type: trailer\n" +
+                " accessories: 1\n accessories[0]: _nameless.2.0005.0002\n}\n" +
+                "vehicle_accessory : _nameless.2.0005.0001 {\n" +
+                " data_path: \"/def/vehicle/trailer/chassis.sii\"\n refund: 200\n}\n" +
+                "vehicle_accessory : _nameless.2.0005.0002 {\n" +
+                " data_path: \"/def/vehicle/trailer/chassis.sii\"\n refund: 200\n}\n" +
+                "trailer_def : _nameless.2.0004.0001 {\n" +
+                " source_name: \"trailer_def.scs.livestock.single_3b.belly_stl\"\n}\n" +
+                "profit_log : _nameless.2.0006.0001 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
+                "profit_log : _nameless.2.0006.0002 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
+                "trailer_utilization_log : _nameless.2.0007.0001 {\n entries: 0\n" +
+                " total_driven_distance_km: 0\n total_transported_cargoes: 0\n total_transported_weight: 0\n}\n" +
+                "trailer_utilization_log : _nameless.2.0007.0002 {\n entries: 0\n" +
+                " total_driven_distance_km: 0\n total_transported_cargoes: 0\n total_transported_weight: 0\n}\n" +
+                "player : _nameless.2.0008.0001 {\n" +
+                " trucks: 2\n" +
+                " trucks[0]: _nameless.2.0001.0001\n trucks[1]: _nameless.2.0001.0002\n" +
+                " truck_profit_logs: 2\n" +
+                " truck_profit_logs[0]: _nameless.2.0006.0001\n truck_profit_logs[1]: _nameless.2.0006.0002\n" +
+                " trailers: 2\n" +
+                " trailers[0]: _nameless.2.0002.0001\n trailers[1]: _nameless.2.0002.0002\n" +
+                " trailer_utilization_logs: 2\n" +
+                " trailer_utilization_logs[0]: _nameless.2.0007.0001\n" +
+                " trailer_utilization_logs[1]: _nameless.2.0007.0002\n" +
+                " trailer_defs: 1\n trailer_defs[0]: _nameless.2.0004.0001\n" +
+                " my_vehicles: 0\n drivers: 0\n}\n" +
+                "}\n";
+
+            string dir = CreateTempDir("fleet_nosafe");
+            string path = Path.Combine(dir, "nosafe.sii");
+            File.WriteAllText(path, sample);
+
+            var sf = new SaveFile();
+            sf.Load(path);
+            var player = sf.Document.GetFirstByType("player");
+
+            var preview = FleetDuplicator.PreviewCopies(sf.Document);
+            Check(preview.TrucksDeleted == 0 && preview.TrailersDeleted == 0,
+                  "同配置、车牌仅差一字符的原车不会被当成副本");
+
+            var report = FleetDuplicator.DeleteCopies(sf.Document);
+            Check(report.TrucksDeleted == 0 && report.TrailersDeleted == 0 &&
+                  Ids(player, "trucks").Count == 2 && Ids(player, "trailers").Count == 2,
+                  "删除操作不会动这两辆原车");
+
+            Check(sf.Document.GetUnitById("_nameless.2.0001.0001")?.GetString("license_plate") == "DW 853SA|poland" &&
+                  sf.Document.GetUnitById("_nameless.2.0001.0002")?.GetString("license_plate") == "DW 853SB|poland" &&
+                  sf.Document.GetUnitById("_nameless.2.0002.0001")?.GetString("license_plate") == "DWR V567|poland" &&
+                  sf.Document.GetUnitById("_nameless.2.0002.0002")?.GetString("license_plate") == "DWR V568|poland",
+                  "原车车牌一字未改");
 
             return failures;
         }

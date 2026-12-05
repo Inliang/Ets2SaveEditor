@@ -155,10 +155,9 @@ namespace Ets2SaveEditor.Core.Domain
             var player = doc.GetFirstByType(Constants.PlayerType);
             if (player == null) return report;
 
-            var truckCandidates = FleetWrapperRepair.DetectCopyCandidates(
-                doc, ReferenceIds(player, "trucks"), new HashSet<string>(StringComparer.Ordinal), false);
-            var trailerCandidates = FleetWrapperRepair.DetectCopyCandidates(
-                doc, ReferenceIds(player, "trailers"), new HashSet<string>(StringComparer.Ordinal), true);
+            // 只修「能被证明是副本」的单元，避免动到玩家自己的车。
+            var truckCandidates = FleetCopyDetector.DetectProvableCopies(doc, player, false);
+            var trailerCandidates = FleetCopyDetector.DetectProvableCopies(doc, player, true);
 
             var candidates = new List<string>();
             candidates.AddRange(truckCandidates);
