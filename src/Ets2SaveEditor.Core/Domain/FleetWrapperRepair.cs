@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using Ets2SaveEditor.Core.Common;
 using Ets2SaveEditor.Core.Sii.Model;
 
@@ -68,12 +67,6 @@ namespace Ets2SaveEditor.Core.Domain
     {
         /// <summary>Placeholder for the readable text inside a license plate.</summary>
         private const string TextPlaceholder = "{T}";
-
-        /// <summary>
-        /// Tag names the game uses in license plate placeholders. Anything else
-        /// means the markup was corrupted by the editor's one-character mutation.
-        /// </summary>
-        private static readonly string[] KnownPlateTags = { "align", "font", "img", "offset" };
 
         /// <summary>
         /// Finds the units in <paramref name="ids"/> that look like copies made
@@ -474,22 +467,9 @@ namespace Ets2SaveEditor.Core.Domain
         {
             if (string.IsNullOrEmpty(body) || body.IndexOf('<') < 0) return true;
 
-            foreach (Match match in Regex.Matches(body, "</?([A-Za-z_][A-Za-z0-9_]*)"))
-            {
-                string name = match.Groups[1].Value;
-                bool known = false;
-                foreach (string tag in KnownPlateTags)
-                {
-                    if (string.Equals(name, tag, StringComparison.OrdinalIgnoreCase))
-                    {
-                        known = true;
-                        break;
-                    }
-                }
-                if (!known) return false;
-            }
-
-            return true;
+            // 用与写回守卫同一份白名单（12 个标签）：合法的 sup/sub/ret/color 不会被
+            // 误判成损坏，而被改坏的标签（如 </aligo>）仍然会被抓住。
+            return LicensePlateRules.HasOnlyAllowedTags(body);
         }
 
         /// <summary>

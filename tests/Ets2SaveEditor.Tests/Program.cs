@@ -5210,6 +5210,9 @@ namespace Ets2SaveEditor.Tests
                 "vehicle : _nameless.1.0001.0003 {\n" +
                 " license_plate: \"\"\n license_plate_type: truck\n" +
                 " accessories: 1\n accessories[0]: _nameless.1.0002.0003\n}\n" +
+                "vehicle : _nameless.1.0001.0004 {\n" +
+                " license_plate: \"TA 6366<sup>1</sup>|luxembourg\"\n license_plate_type: truck\n" +
+                " accessories: 0\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0001 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "vehicle_accessory : _nameless.1.0002.0002 {\n" +
@@ -5217,9 +5220,10 @@ namespace Ets2SaveEditor.Tests
                 "vehicle_accessory : _nameless.1.0002.0003 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "player : _nameless.1.0003.0001 {\n" +
-                " trucks: 3\n" +
-                " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n trucks[2]: _nameless.1.0001.0003\n" +
-                " truck_profit_logs: 3\n" +
+                " trucks: 4\n" +
+                " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
+                " trucks[2]: _nameless.1.0001.0003\n trucks[3]: _nameless.1.0001.0004\n" +
+                " truck_profit_logs: 4\n" +
                 " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
                 " my_vehicles: 0\n drivers: 0\n}\n" +
                 "}\n";
@@ -5235,6 +5239,10 @@ namespace Ets2SaveEditor.Tests
             var report = FleetDuplicator.RepairCopyLicensePlates(sf.Document);
             Check(report.LicensePlatesRepaired == 1 && report.EmptyPlatesFilled == 1,
                   "修复了 1 个被改坏的车牌并给 1 辆空车牌副本补上车牌");
+
+            string supPlate = sf.Document.GetUnitById("_nameless.1.0001.0004").GetString("license_plate");
+            Check(supPlate == "TA 6366<sup>1</sup>|luxembourg",
+                  "合法但少见的标签（<sup>）不会被当成损坏车牌改写");
 
             string broken = sf.Document.GetUnitById("_nameless.1.0001.0002").GetString("license_plate");
             Check(!broken.Contains("</aligo>") && broken.Contains("</align>"),
