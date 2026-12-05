@@ -115,6 +115,7 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetOrderIndependence();
             failures += TestFleetOrderRealSave();
             failures += TestFleetDoesNotDeleteOriginals();
+            failures += TestFleetPreviewAlwaysProvable();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -6737,6 +6738,211 @@ namespace Ets2SaveEditor.Tests
                   "原车车牌一字未改");
 
             return failures;
+        }
+        /// <summary>
+        /// 扫存档目录里的明文存档：每一次删除预览的命中项，都必须能给出**独立于
+        /// 判据实现**的可证明证据。
+        /// <para>
+        /// 这条断言的价值在于：将来若有人为了「让顺序无关」而放宽判据（例如退回到
+        /// 「同配置 + 车牌差一字符」），本测试会用自己独立实现的取证逻辑把它挡下来
+        /// —— 宁可漏删，绝不误删原车。
+        /// </para>
+        /// </summary>
+        private static int TestFleetPreviewAlwaysProvable()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-provable] " + label);
+                if (!ok) failures++;
+            }
+
+            string profileDirectory = FindProfileDirectory();
+            if (string.IsNullOrEmpty(profileDirectory))
+            {
+                Console.WriteLine("[fleet-provable] SKIP: profile directory not found");
+                return 0;
+            }
+
+            var files = Directory.GetFiles(profileDirectory, "game.sii*", SearchOption.AllDirectories)
+                .Where(IsPlaintextSave)
+                .OrderByDescending(File.GetLastWriteTime)
+                .Take(8)
+                .ToList();
+
+            if (files.Count == 0)
+            {
+                Console.WriteLine("[fleet-provable] SKIP: no plaintext saves found");
+                return 0;
+            }
+
+            int scanned = 0;
+            int offenders = 0;
+
+            foreach (string file in files)
+            {
+                SaveFile sf;
+                try
+                {
+                    sf = new SaveFile();
+                    sf.Load(file);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                var player = sf.Document.GetFirstByType("player");
+                if (player == null) continue;
+                scanned++;
+
+                var hits = FleetCopyDetector.DetectProvableCopies(sf.Document, player, false);
+                hits.AddRange(FleetCopyDetector.DetectProvableCopies(sf.Document, player, true));
+
+                foreach (string id in hits)
+                {
+                    if (HasIndependentEvidence(sf.Document, player, id)) continue;
+                    offenders++;
+                    Console.WriteLine("[fleet-provable] offender: " + id + " in " + Path.GetFileName(file));
+                }
+            }
+
+            Console.WriteLine($"[fleet-provable] scanned={scanned} offenders={offenders}");
+            Check(scanned > 0, "至少扫描到一份明文存档");
+            Check(offenders == 0, "所有删除预览命中项都能给出独立可证明的证据");
+
+            return failures;
+        }
+
+        /// <summary>Whether the file is a plaintext SiiNunit save.</summary>
+        private static bool IsPlaintextSave(string path)
+        {
+            try
+            {
+                using var stream = File.OpenRead(path);
+                byte[] header = new byte[8];
+                int read = stream.Read(header, 0, header.Length);
+                return read == 8 && System.Text.Encoding.ASCII.GetString(header) == "SiiNunit";
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Finds the profile directory of the real save (may not exist).</summary>
+        private static string FindProfileDirectory()
+        {
+            if (!File.Exists(RealSavePath)) return string.Empty;
+
+            string slotDirectory = Path.GetDirectoryName(RealSavePath) ?? string.Empty;
+            string profileDirectory = Path.GetDirectoryName(slotDirectory) ?? string.Empty;
+            return Directory.Exists(profileDirectory) ? profileDirectory : string.Empty;
+        }
+
+        /// <summary>
+        /// Independent evidence check: the unit must have an empty plate, or a
+        /// tool-written profit log (history_age 0 plus an empty stats list plus a
+        /// same-configuration sibling), or a cloned trailer definition.
+        /// </summary>
+        private static bool HasIndependentEvidence(SiiDocument doc, SiiUnit player, string id)
+        {
+            var unit = doc.GetUnitById(id);
+            if (unit == null) return false;
+
+            if (string.IsNullOrEmpty(unit.GetString("license_plate"))) return true;
+
+            bool isTrailer = unit.Type == "trailer";
+            var vehicleIds = IdsOf(player, isTrailer ? "trailers" : "trucks");
+            var logIds = IdsOf(player, isTrailer ? "trailer_utilization_logs" : "truck_profit_logs");
+            int index = vehicleIds.IndexOf(id);
+
+            if (!isTrailer)
+            {
+                if (index < 0 || index >= logIds.Count) return false;
+
+                var log = doc.GetUnitById(logIds[index]);
+                if (log == null) return false;
+
+                var age = log.GetAttribute("history_age");
+                if (age == null || age.Value == null || !(age.Value is IntValue)) return false;
+                if (((IntValue)age.Value).Value != 0) return false;
+                if (log.GetArrayItems("stats_data").Count != 0) return false;
+
+                return HasSameConfiguration(doc, vehicleIds, id, unit);
+            }
+
+            string definitionId = unit.GetReference("trailer_definition");
+            if (string.IsNullOrEmpty(definitionId)) return false;
+
+            string sourceName = doc.GetUnitById(definitionId)?.GetString("source_name") ?? string.Empty;
+            if (string.IsNullOrEmpty(sourceName)) return false;
+
+            ulong selfDefinition = NamelessId.ParseValue(definitionId) ?? ulong.MaxValue;
+            foreach (string otherId in vehicleIds)
+            {
+                if (otherId == id) continue;
+
+                var other = doc.GetUnitById(otherId);
+                if (other == null) continue;
+
+                string otherDefinitionId = other.GetReference("trailer_definition");
+                if (string.IsNullOrEmpty(otherDefinitionId) || otherDefinitionId == definitionId) continue;
+
+                string otherSourceName = doc.GetUnitById(otherDefinitionId)?.GetString("source_name") ?? string.Empty;
+                if (!string.Equals(otherSourceName, sourceName, StringComparison.Ordinal)) continue;
+
+                ulong otherDefinition = NamelessId.ParseValue(otherDefinitionId) ?? ulong.MaxValue;
+                if (otherDefinition < selfDefinition) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>Whether another vehicle of the fleet has the same accessory set.</summary>
+        private static bool HasSameConfiguration(SiiDocument doc, List<string> vehicleIds, string id, SiiUnit unit)
+        {
+            string signature = ConfigurationSignatureOf(doc, unit);
+            if (string.IsNullOrEmpty(signature)) return false;
+
+            foreach (string otherId in vehicleIds)
+            {
+                if (otherId == id) continue;
+
+                var other = doc.GetUnitById(otherId);
+                if (other == null) continue;
+                if (ConfigurationSignatureOf(doc, other) == signature) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>The accessory data paths of a vehicle (trailers also include the definition).</summary>
+        private static string ConfigurationSignatureOf(SiiDocument doc, SiiUnit unit)
+        {
+            var parts = new List<string>();
+
+            string definition = unit.GetReference("trailer_definition");
+            if (!string.IsNullOrEmpty(definition))
+            {
+                string sourceName = doc.GetUnitById(definition)?.GetString("source_name") ?? string.Empty;
+                parts.Add("def=" + (string.IsNullOrEmpty(sourceName) ? definition : sourceName));
+            }
+
+            var paths = new List<string>();
+            foreach (var item in unit.GetArrayItems("accessories"))
+            {
+                string accessoryId = item.AsReferenceId();
+                if (string.IsNullOrEmpty(accessoryId)) continue;
+
+                string? path = doc.GetUnitById(accessoryId)?.GetString("data_path");
+                if (!string.IsNullOrEmpty(path)) paths.Add(path);
+            }
+            paths.Sort(StringComparer.Ordinal);
+            parts.AddRange(paths);
+
+            return string.Join("|", parts);
         }
     }
 }
