@@ -126,6 +126,88 @@ namespace Ets2SaveEditor.Core.Domain
             return new Trailer(clone, doc);
         }
 
+        /// <summary>
+        /// Repairs copies made by older versions of the tool: every copy that
+        /// has no <c>player_vehicles</c> wrapper gets one, and license plate
+        /// placeholders whose HTML markup was broken by the editor are rebuilt.
+        /// <para>
+        /// Only units that look like editor-made copies are repaired (same
+        /// configuration as another unit plus a one-character plate difference,
+        /// or an empty plate no game vehicle has). Ordinary vehicles are left
+        /// alone: a real save keeps only a handful of wrappers, so creating one
+        /// per vehicle would be wrong. Existing wrappers are never modified and
+        /// the method is idempotent.
+        /// </para>
+        /// </summary>
+        /// <param name="doc">Document to repair.</param>
+        /// <returns>What was repaired; a zero report when there was nothing to do.</returns>
+        public static WrapperRepairReport RepairMissingVehicleWrappers(SiiDocument doc)
+        {
+            var report = new WrapperRepairReport();
+            if (doc == null) return report;
+
+            var player = doc.GetFirstByType(Constants.PlayerType);
+            if (player == null) return report;
+            if (player.GetAttribute(MyVehiclesAttribute) == null) return report;
+
+            var coveredVehicles = new HashSet<string>(StringComparer.Ordinal);
+            var coveredTrailers = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var wrapper in doc.GetUnitsByType(PlayerVehiclesType))
+            {
+                string vehicleId = ReferenceId(wrapper, "vehicle");
+                if (!string.IsNullOrEmpty(vehicleId)) coveredVehicles.Add(vehicleId);
+
+                string trailerId = ReferenceId(wrapper, "trailer");
+                if (!string.IsNullOrEmpty(trailerId)) coveredTrailers.Add(trailerId);
+            }
+
+            var truckCandidates = FleetWrapperRepair.DetectCopyCandidates(
+                doc, ReferenceIds(player, "trucks"), coveredVehicles, false);
+            var trailerCandidates = FleetWrapperRepair.DetectCopyCandidates(
+                doc, ReferenceIds(player, "trailers"), coveredTrailers, true);
+
+            var candidates = new List<string>();
+            candidates.AddRange(truckCandidates);
+            candidates.AddRange(trailerCandidates);
+            report.LicensePlatesRepaired = FleetWrapperRepair.RepairLicensePlates(doc, candidates);
+
+            foreach (string id in truckCandidates)
+            {
+                string wrapperId = CreatePlayerVehiclesWrapper(doc, id, null);
+                AppendPlayerVehicle(player, wrapperId);
+                report.TrucksRepaired++;
+            }
+
+            foreach (string id in trailerCandidates)
+            {
+                string wrapperId = CreatePlayerVehiclesWrapper(doc, null, id);
+                AppendPlayerVehicle(player, wrapperId);
+                report.TrailersRepaired++;
+            }
+
+            if (report.TrucksRepaired > 0 || report.TrailersRepaired > 0) doc.InvalidateIndex();
+            return report;
+        }
+
+        /// <summary>Reads a reference field; the game's literal null becomes an empty string.</summary>
+        private static string ReferenceId(SiiUnit unit, string name)
+        {
+            var attribute = unit.GetAttribute(name);
+            return attribute == null ? string.Empty : attribute.Value.AsReferenceId();
+        }
+
+        /// <summary>Reads the unit ids of an array attribute.</summary>
+        private static List<string> ReferenceIds(SiiUnit unit, string name)
+        {
+            var result = new List<string>();
+            foreach (var item in unit.GetArrayItems(name))
+            {
+                string id = item.AsReferenceId();
+                if (!string.IsNullOrEmpty(id)) result.Add(id);
+            }
+            return result;
+        }
+
         /// <summary>Validates that the source unit really belongs to this document.</summary>
         private static SiiUnit RequireSourceUnit(SiiDocument doc, SiiUnit unit, string expectedType)
         {
@@ -317,6 +399,12 @@ namespace Ets2SaveEditor.Core.Domain
         /// Gives the copy a plate that differs from every plate currently in
         /// the document while preserving the <c>|country</c> suffix. An empty
         /// plate (an unregistered stock vehicle) stays empty.
+        /// <para>
+        /// 未上牌的车用的是 HTML 占位文本（如
+        /// <c>&lt;align ...&gt;TA 6366&lt;/font&gt;&lt;/align&gt;</c>）。这种车牌
+        /// 只能改「可见文字」，改标签或属性会写坏标记，游戏解析车牌失败
+        /// （game.log 里的 "Failed to decompose license plate"）甚至崩溃。
+        /// </para>
         /// </summary>
         private static void AssignUniqueLicensePlate(SiiDocument doc, SiiUnit clone)
         {
@@ -337,6 +425,19 @@ namespace Ets2SaveEditor.Core.Domain
             int pipe = current.IndexOf('|');
             string body = pipe >= 0 ? current.Substring(0, pipe) : current;
             string suffix = pipe >= 0 ? current.Substring(pipe) : string.Empty;
+
+            // HTML 占位车牌：只改可见文字，绝不动标记。
+            if (body.IndexOf('<') >= 0)
+            {
+                string text = FleetWrapperRepair.ExtractVisibleText(body);
+                if (string.IsNullOrEmpty(text)) return; // 图片车牌没有可改的文字
+
+                string mutated = MutateVisibleText(text, used, suffix);
+                if (mutated == null) return;
+
+                clone.SetScalarPreserveStyle("license_plate", mutated + suffix);
+                return;
+            }
 
             char[] chars = body.ToCharArray();
             for (int pos = chars.Length - 1; pos >= 0; pos--)
@@ -371,6 +472,34 @@ namespace Ets2SaveEditor.Core.Domain
                     return;
                 }
             }
+        }
+
+        /// <summary>
+        /// Changes the last letter or digit of the visible plate text so that
+        /// the plate stays unique. Returns null when nothing unique could be built.
+        /// </summary>
+        private static string MutateVisibleText(string text, HashSet<string> used, string suffix)
+        {
+            char[] chars = text.ToCharArray();
+            for (int pos = chars.Length - 1; pos >= 0; pos--)
+            {
+                char original = chars[pos];
+                if (!IsAsciiAlphaNumeric(original)) continue;
+
+                for (int delta = 1; delta < 36; delta++)
+                {
+                    char candidate = MutateChar(original, delta);
+                    if (candidate == original) continue;
+
+                    chars[pos] = candidate;
+                    string plate = new string(chars) + suffix;
+                    if (!used.Contains(plate)) return new string(chars);
+                }
+
+                chars[pos] = original;
+            }
+
+            return null;
         }
 
         /// <summary>Returns whether the character is an ASCII letter or digit.</summary>

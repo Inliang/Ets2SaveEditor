@@ -17,8 +17,16 @@ namespace Ets2SaveEditor.ViewModels
 
         private SaveFile? _sf;
 
-        public void LoadFrom(SaveFile sf) { _sf = sf; Refresh(); }
+        public void LoadFrom(SaveFile sf)
+        {
+            _sf = sf;
+            Refresh();
+            OnPropertyChanged(nameof(CanRepair));
+        }
         public void ApplyToModel() { }
+
+        /// <summary>是否可以修复副本（需要先打开存档）。</summary>
+        public bool CanRepair => _sf != null;
 
         private void Refresh()
         {
@@ -113,6 +121,28 @@ namespace Ets2SaveEditor.ViewModels
             catch (Exception ex)
             {
                 CopyMessage = "复制失败：" + ex.Message;
+            }
+        }
+
+        /// <summary>为旧版工具复制出来的副本补齐游戏需要的记录。</summary>
+        [RelayCommand]
+        private void RepairCopies()
+        {
+            if (_sf == null)
+            {
+                CopyMessage = "请先打开一个存档文件。";
+                return;
+            }
+
+            try
+            {
+                var report = FleetDuplicator.RepairMissingVehicleWrappers(_sf.Document);
+                CopyMessage = report.Summary + "保存后生效。";
+                Refresh();
+            }
+            catch (Exception ex)
+            {
+                CopyMessage = "修复失败：" + ex.Message;
             }
         }
     }

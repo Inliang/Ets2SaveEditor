@@ -106,6 +106,8 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetDuplicateRealSave();
             failures += TestFleetGarageCapacity();
             failures += TestFleetTrailerDefValidation();
+            failures += TestFleetRepairMissingWrappers();
+            failures += TestFleetRepairRealSave();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -5304,6 +5306,269 @@ namespace Ets2SaveEditor.Tests
             Console.WriteLine("[fleet-defguard] " + (ok ? "OK" : "FAIL") +
                               " message='" + message + "' units=" + unitsBefore + "->" + doc.Units.Count);
             if (!ok) failures++;
+
+            return failures;
+        }
+
+        /// <summary>
+        /// 修复旧版工具留下的副本：补建 player_vehicles 包装、保留既有包装、
+        /// 幂等、不动司机字段。
+        /// </summary>
+        private static int TestFleetRepairMissingWrappers()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-repair] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.g1 {\n" +
+                " vehicles: 2\n" +
+                " vehicles[0]: _nameless.1.0001.0001\n vehicles[1]: _nameless.1.0001.0002\n" +
+                " drivers: 0\n" +
+                " trailers: 2\n" +
+                " trailers[0]: _nameless.1.0002.0001\n trailers[1]: _nameless.1.0002.0002\n" +
+                " status: 3\n profit_log: null\n productivity: 0\n" +
+                "}\n" +
+                "vehicle : _nameless.1.0001.0001 {\n" +
+                " license_plate: \"DW 853SA|poland\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0003.0001\n}\n" +
+                "vehicle : _nameless.1.0001.0002 {\n" +
+                " license_plate: \"DW 853SB|poland\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0003.0002\n}\n" +
+                "vehicle_accessory : _nameless.1.0003.0001 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.1.0003.0002 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "trailer : _nameless.1.0002.0001 {\n" +
+                " trailer_definition: _nameless.1.0004.0001\n slave_trailer: null\n" +
+                " license_plate: \"DW 7949A|poland\"\n license_plate_type: trailer\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0003.0003\n}\n" +
+                "trailer : _nameless.1.0002.0002 {\n" +
+                " trailer_definition: _nameless.1.0004.0002\n slave_trailer: null\n" +
+                " license_plate: \"DW 7949B|poland\"\n license_plate_type: trailer\n" +
+                " accessories: 1\n accessories[0]: _nameless.1.0003.0004\n}\n" +
+                "vehicle_accessory : _nameless.1.0003.0003 {\n" +
+                " data_path: \"/def/vehicle/trailer/chassis.sii\"\n refund: 200\n}\n" +
+                "vehicle_accessory : _nameless.1.0003.0004 {\n" +
+                " data_path: \"/def/vehicle/trailer/chassis.sii\"\n refund: 200\n}\n" +
+                "trailer_def : _nameless.1.0004.0001 {\n" +
+                " source_name: \"trailer_def.scs.box.single\"\n}\n" +
+                "trailer_def : _nameless.1.0004.0002 {\n" +
+                " source_name: \"trailer_def.scs.box.single\"\n}\n" +
+                "player_vehicles : _nameless.1.0005.0001 {\n" +
+                " vehicle: _nameless.1.0001.0001\n" +
+                " stored_vehicle_placement: (0, 0, 0) (1; 0, 0, 0)\n" +
+                " stored_vehicle_city: null\n stored_vehicle_country: null\n" +
+                " trailer: null\n stored_trailer_placements: 0\n stored_trailer_attached: false\n}\n" +
+                "driver_ai : driver.1 {\n assigned_truck: null\n assigned_trailer: null\n}\n" +
+                "player : _nameless.1.0006.0001 {\n" +
+                " trucks: 2\n" +
+                " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
+                " truck_profit_logs: 2\n" +
+                " trailers: 2\n" +
+                " trailers[0]: _nameless.1.0002.0001\n trailers[1]: _nameless.1.0002.0002\n" +
+                " trailer_utilization_logs: 2\n trailer_defs: 2\n" +
+                " my_vehicles: 1\n my_vehicles[0]: _nameless.1.0005.0001\n" +
+                " drivers: 0\n}\n" +
+                "}\n";
+
+            string dir = CreateTempDir("fleet_repair");
+            string path = Path.Combine(dir, "repair.sii");
+            File.WriteAllText(path, sample);
+
+            var sf = new SaveFile();
+            sf.Load(path);
+            var player = sf.Document.GetFirstByType("player");
+
+            string driverBefore = sf.Document.GetUnitsByType("driver_ai")
+                .Select(d => d.Id + ":" + d.GetString("assigned_truck") + ":" + d.GetString("assigned_trailer"))
+                .Aggregate(string.Empty, (a, b) => a + "|" + b);
+
+            var report = FleetDuplicator.RepairMissingVehicleWrappers(sf.Document);
+            Check(report.TrucksRepaired == 1 && report.TrailersRepaired == 1,
+                  "修复出 1 辆卡车与 1 辆挂车（副本）");
+
+            var wrappers = sf.Document.GetUnitsByType("player_vehicles");
+            string existingWrapperVehicle = wrappers
+                .Where(w => w.Id == "_nameless.1.0005.0001")
+                .Select(w => w.GetReference("vehicle"))
+                .FirstOrDefault() ?? string.Empty;
+            Check(existingWrapperVehicle == "_nameless.1.0001.0001",
+                  "既有包装的指向没有被改动");
+
+            var coveredVehicles = wrappers
+                .Select(w => w.GetReference("vehicle"))
+                .Where(id => !string.IsNullOrEmpty(id) && id != "null").ToList();
+            var coveredTrailers = wrappers
+                .Select(w => w.GetReference("trailer"))
+                .Where(id => !string.IsNullOrEmpty(id) && id != "null").ToList();
+            Check(coveredVehicles.Contains("_nameless.1.0001.0002") &&
+                  coveredTrailers.Contains("_nameless.1.0002.0002"),
+                  "副本车与副本挂车都拿到了自己的包装");
+            Check(coveredVehicles.Count == coveredVehicles.Distinct(StringComparer.Ordinal).Count() &&
+                  coveredTrailers.Count == coveredTrailers.Distinct(StringComparer.Ordinal).Count(),
+                  "包装之间没有重复引用同一车/挂车");
+            Check(Ids(player, "my_vehicles").Count == 3, "my_vehicles 追加了两个包装");
+
+            var second = FleetDuplicator.RepairMissingVehicleWrappers(sf.Document);
+            Check(second.TrucksRepaired == 0 && second.TrailersRepaired == 0,
+                  "重复调用是幂等的（第二次修复数为 0）");
+
+            string driverAfter = sf.Document.GetUnitsByType("driver_ai")
+                .Select(d => d.Id + ":" + d.GetString("assigned_truck") + ":" + d.GetString("assigned_trailer"))
+                .Aggregate(string.Empty, (a, b) => a + "|" + b);
+            Check(driverAfter == driverBefore, "driver_ai 的 assigned_truck/assigned_trailer 未变");
+
+            string outPath = Path.Combine(dir, "repair.out.sii");
+            sf.Save(outPath, false);
+            var sf2 = new SaveFile();
+            sf2.Load(outPath);
+            var player2 = sf2.Document.GetFirstByType("player");
+            var wrappers2 = sf2.Document.GetUnitsByType("player_vehicles");
+            Check(Ids(player2, "my_vehicles").Count == 3 && wrappers2.Count == 3 &&
+                  wrappers2.Any(w => w.GetReference("vehicle") == "_nameless.1.0001.0002") &&
+                  wrappers2.Any(w => w.GetReference("trailer") == "_nameless.1.0002.0002"),
+                  "重载后 my_vehicles 计数与包装指向仍然正确");
+
+            return failures;
+        }
+
+        /// <summary>
+        /// 真实存档（用户 autosave）只读副本上的修复回归：补齐数量、幂等、
+        /// 原文件 SHA256 不变、车牌占位文本修好、司机字段未变。
+        /// </summary>
+        private static int TestFleetRepairRealSave()
+        {
+            if (!File.Exists(RealSavePath))
+            {
+                Console.WriteLine("[fleet-repair-real] SKIP: real save not found");
+                return 0;
+            }
+
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-repair-real] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            string slotDirectory = Path.GetDirectoryName(RealSavePath) ?? string.Empty;
+            string saveDirectory = string.IsNullOrEmpty(slotDirectory)
+                ? string.Empty
+                : Path.GetDirectoryName(slotDirectory) ?? string.Empty;
+            if (string.IsNullOrEmpty(saveDirectory))
+            {
+                Console.WriteLine("[fleet-repair-real] SKIP: cannot locate save directory");
+                return 0;
+            }
+
+            string autosavePath = Path.Combine(saveDirectory, "autosave", "game.sii");
+            if (!File.Exists(autosavePath))
+            {
+                Console.WriteLine("[fleet-repair-real] SKIP: autosave not found");
+                return 0;
+            }
+
+            string dir = CreateTempDir("fleet_repair_real");
+            string copyPath = Path.Combine(dir, "autosave_readonly_copy.sii");
+            File.Copy(autosavePath, copyPath, true);
+
+            string hashBefore;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(autosavePath))
+            {
+                hashBefore = Convert.ToHexString(sha.ComputeHash(stream));
+            }
+
+            var sf = new SaveFile();
+            sf.Load(copyPath);
+            var player = sf.Document.GetFirstByType("player");
+
+            string driverBefore = sf.Document.GetUnitsByType("driver_ai")
+                .Select(d => d.Id + ":" + d.GetString("assigned_truck") + ":" + d.GetString("assigned_trailer"))
+                .Aggregate(string.Empty, (a, b) => a + "|" + b);
+
+            var report = FleetDuplicator.RepairMissingVehicleWrappers(sf.Document);
+            Console.WriteLine($"[fleet-repair-real] repaired trucks={report.TrucksRepaired} " +
+                              $"trailers={report.TrailersRepaired} plates={report.LicensePlatesRepaired}");
+            Check(report.TrucksRepaired == 6 && report.TrailersRepaired == 10,
+                  "真实存档补齐 6 辆卡车与 10 辆挂车");
+
+            var second = FleetDuplicator.RepairMissingVehicleWrappers(sf.Document);
+            Check(second.TrucksRepaired == 0 && second.TrailersRepaired == 0,
+                  "真实存档重复调用幂等");
+
+            string driverAfter = sf.Document.GetUnitsByType("driver_ai")
+                .Select(d => d.Id + ":" + d.GetString("assigned_truck") + ":" + d.GetString("assigned_trailer"))
+                .Aggregate(string.Empty, (a, b) => a + "|" + b);
+            Check(driverAfter == driverBefore, "真实存档修复后 driver_ai 字段未变");
+
+            // 被写坏的车牌占位文本（标签/属性被改坏）必须已经修好。
+            int brokenPlates = 0;
+            foreach (var unit in sf.Document.Units)
+            {
+                if (unit == null) continue;
+                if (unit.Type != "vehicle" && unit.Type != "trailer") continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate) || plate.IndexOf('<') < 0) continue;
+
+                if (plate.Contains("</aligo>") || plate.Contains("</aligp>") || plate.Contains("height=35"))
+                {
+                    brokenPlates++;
+                }
+            }
+            Check(brokenPlates == 0, "没有车牌占位文本再带着被改坏的标记");
+
+            string outPath = Path.Combine(dir, "autosave_repaired.sii");
+            sf.Save(outPath, false);
+
+            var sf2 = new SaveFile();
+            sf2.Load(outPath);
+            var player2 = sf2.Document.GetFirstByType("player");
+            var wrappers2 = sf2.Document.GetUnitsByType("player_vehicles");
+            Check(wrappers2.Count == 4 + report.TrucksRepaired + report.TrailersRepaired,
+                  "重载后包装单元数量正确");
+            Check(Ids(player2, "my_vehicles").Count == 3 + report.TrucksRepaired + report.TrailersRepaired,
+                  "重载后 my_vehicles 计数正确");
+
+            string hashAfter;
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(autosavePath))
+            {
+                hashAfter = Convert.ToHexString(sha.ComputeHash(stream));
+            }
+            Check(hashBefore == hashAfter, "原始 autosave 的 SHA256 未变化（只读使用）");
 
             return failures;
         }
