@@ -6652,8 +6652,9 @@ namespace Ets2SaveEditor.Tests
             string sample =
                 "SiiNunit\n{\n" +
                 "garage : garage.g1 {\n" +
-                " vehicles: 2\n" +
+                " vehicles: 3\n" +
                 " vehicles[0]: _nameless.2.0001.0001\n vehicles[1]: _nameless.2.0001.0002\n" +
+                " vehicles[2]: _nameless.2.0001.0003\n" +
                 " drivers: 0\n trailers: 2\n" +
                 " trailers[0]: _nameless.2.0002.0001\n trailers[1]: _nameless.2.0002.0002\n" +
                 " status: 3\n profit_log: null\n productivity: 0\n}\n" +
@@ -6662,6 +6663,9 @@ namespace Ets2SaveEditor.Tests
                 " accessories: 1\n accessories[0]: _nameless.2.0003.0001\n}\n" +
                 "vehicle : _nameless.2.0001.0002 {\n" +
                 " license_plate: \"DW 853SB|poland\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.2.0003.0002\n}\n" +
+                "vehicle : _nameless.2.0001.0003 {\n" +
+                " license_plate: \"DW 853SC|poland\"\n license_plate_type: truck\n" +
                 " accessories: 1\n accessories[0]: _nameless.2.0003.0002\n}\n" +
                 "vehicle_accessory : _nameless.2.0003.0001 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
@@ -6685,15 +6689,20 @@ namespace Ets2SaveEditor.Tests
                 " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
                 "profit_log : _nameless.2.0006.0002 {\n stats_data: 0\n" +
                 " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
+                "profit_log : _nameless.2.0006.0003 {\n stats_data: 1\n" +
+                " stats_data[0]: _nameless.2.0009.0001\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
                 "trailer_utilization_log : _nameless.2.0007.0001 {\n entries: 0\n" +
                 " total_driven_distance_km: 0\n total_transported_cargoes: 0\n total_transported_weight: 0\n}\n" +
                 "trailer_utilization_log : _nameless.2.0007.0002 {\n entries: 0\n" +
                 " total_driven_distance_km: 0\n total_transported_cargoes: 0\n total_transported_weight: 0\n}\n" +
                 "player : _nameless.2.0008.0001 {\n" +
-                " trucks: 2\n" +
+                " trucks: 3\n" +
                 " trucks[0]: _nameless.2.0001.0001\n trucks[1]: _nameless.2.0001.0002\n" +
-                " truck_profit_logs: 2\n" +
+                " trucks[2]: _nameless.2.0001.0003\n" +
+                " truck_profit_logs: 3\n" +
                 " truck_profit_logs[0]: _nameless.2.0006.0001\n truck_profit_logs[1]: _nameless.2.0006.0002\n" +
+                " truck_profit_logs[2]: _nameless.2.0006.0003\n" +
                 " trailers: 2\n" +
                 " trailers[0]: _nameless.2.0002.0001\n trailers[1]: _nameless.2.0002.0002\n" +
                 " trailer_utilization_logs: 2\n" +
@@ -6717,10 +6726,11 @@ namespace Ets2SaveEditor.Tests
 
             var report = FleetDuplicator.DeleteCopies(sf.Document);
             Check(report.TrucksDeleted == 0 && report.TrailersDeleted == 0 &&
-                  Ids(player, "trucks").Count == 2 && Ids(player, "trailers").Count == 2,
-                  "删除操作不会动这两辆原车");
+                  Ids(player, "trucks").Count == 3 && Ids(player, "trailers").Count == 2,
+                  "删除操作不会动这些原车（含 history_age=0 但有统计条目的那辆）");
 
-            Check(sf.Document.GetUnitById("_nameless.2.0001.0001")?.GetString("license_plate") == "DW 853SA|poland" &&
+            Check(sf.Document.GetUnitById("_nameless.2.0001.0003")?.GetString("license_plate") == "DW 853SC|poland" &&
+                  sf.Document.GetUnitById("_nameless.2.0001.0001")?.GetString("license_plate") == "DW 853SA|poland" &&
                   sf.Document.GetUnitById("_nameless.2.0001.0002")?.GetString("license_plate") == "DW 853SB|poland" &&
                   sf.Document.GetUnitById("_nameless.2.0002.0001")?.GetString("license_plate") == "DWR V567|poland" &&
                   sf.Document.GetUnitById("_nameless.2.0002.0002")?.GetString("license_plate") == "DWR V568|poland",
