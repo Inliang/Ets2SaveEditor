@@ -20,6 +20,15 @@ namespace Ets2SaveEditor.ViewModels
 
         private readonly DialogService _dialogs = new DialogService();
 
+        /// <summary>
+        /// 上一次「修复车牌」时确认过的副本 id。
+        /// <para>
+        /// 修好车牌后，副本就不再满足「车牌与某辆原车差一个字符」的识别特征；
+        /// 记住这份名单，删除副本时就能把它们一并清掉（先修后删也一次到位）。
+        /// </para>
+        /// </summary>
+        private readonly List<string> _knownCopyIds = new List<string>();
+
         public void LoadFrom(SaveFile sf)
         {
             _sf = sf;
@@ -84,7 +93,7 @@ namespace Ets2SaveEditor.ViewModels
             bool available = false;
             if (_sf != null)
             {
-                var preview = FleetDuplicator.PreviewCopies(_sf.Document);
+                var preview = FleetDuplicator.PreviewCopies(_sf.Document, _knownCopyIds);
                 available = preview.TrucksDeleted > 0 || preview.TrailersDeleted > 0;
             }
 
@@ -157,7 +166,7 @@ namespace Ets2SaveEditor.ViewModels
                 return;
             }
 
-            var preview = FleetDuplicator.PreviewCopies(_sf.Document);
+            var preview = FleetDuplicator.PreviewCopies(_sf.Document, _knownCopyIds);
             if (preview.TrucksDeleted == 0 && preview.TrailersDeleted == 0)
             {
                 CopyMessage = "没有找到需要删除的副本。";
@@ -185,8 +194,9 @@ namespace Ets2SaveEditor.ViewModels
 
             try
             {
-                var report = FleetDuplicator.DeleteCopies(_sf.Document);
+                var report = FleetDuplicator.DeleteCopies(_sf.Document, _knownCopyIds);
                 CopyMessage = report.Summary;
+                _knownCopyIds.Clear();
                 Refresh();
             }
             catch (Exception ex)
@@ -208,7 +218,14 @@ namespace Ets2SaveEditor.ViewModels
             try
             {
                 var report = FleetDuplicator.RepairCopyLicensePlates(_sf.Document);
+                _knownCopyIds.Clear();
+                _knownCopyIds.AddRange(report.RepairedCopyIds);
+
                 CopyMessage = report.Summary + "保存后生效。";
+                if (report.RepairedCopyIds.Count > 0)
+                {
+                    CopyMessage += "接着点「删除副本」可把这些旧副本一并清掉。";
+                }
                 Refresh();
             }
             catch (Exception ex)

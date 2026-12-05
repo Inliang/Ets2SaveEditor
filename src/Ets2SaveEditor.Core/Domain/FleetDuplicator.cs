@@ -166,6 +166,7 @@ namespace Ets2SaveEditor.Core.Domain
 
             report.LicensePlatesRepaired = FleetWrapperRepair.RepairLicensePlates(doc, candidates);
             report.EmptyPlatesFilled = FleetWrapperRepair.FillEmptyLicensePlates(doc, candidates);
+            report.RepairedCopyIds.AddRange(candidates);
 
             if (report.LicensePlatesRepaired > 0 || report.EmptyPlatesFilled > 0) doc.InvalidateIndex();
             return report;
@@ -192,17 +193,17 @@ namespace Ets2SaveEditor.Core.Domain
         /// </summary>
         /// <param name="doc">Document to clean up.</param>
         /// <returns>What was removed.</returns>
-        public static CopyDeletionReport DeleteCopies(SiiDocument doc)
+        public static CopyDeletionReport DeleteCopies(SiiDocument doc, IEnumerable<string> knownCopyIds = null)
         {
-            return FleetCopyDeleter.DeleteCopies(doc);
+            return FleetCopyDeleter.DeleteCopies(doc, knownCopyIds);
         }
 
         /// <summary>Counts the copies <see cref="DeleteCopies"/> would remove.</summary>
         /// <param name="doc">Document to inspect.</param>
         /// <returns>How many trucks and trailers would be removed.</returns>
-        public static CopyDeletionReport PreviewCopies(SiiDocument doc)
+        public static CopyDeletionReport PreviewCopies(SiiDocument doc, IEnumerable<string> knownCopyIds = null)
         {
-            return FleetCopyDeleter.PreviewCopies(doc);
+            return FleetCopyDeleter.PreviewCopies(doc, knownCopyIds);
         }
 
         /// <summary>Validates that the source unit really belongs to this document.</summary>

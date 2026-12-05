@@ -18,6 +18,17 @@ namespace Ets2SaveEditor.Core.Domain
         /// <summary>Number of copies that got a generated license plate.</summary>
         public int EmptyPlatesFilled { get; internal set; }
 
+        /// <summary>
+        /// The ids of the copies that were recognised while repairing.
+        /// <para>
+        /// 修好车牌之后，这些副本就不再满足「车牌与某辆原车差一个字符」的识别特征，
+        /// 删除功能将认不出它们。把这份名单交给
+        /// <c>FleetDuplicator.DeleteCopies(doc, knownCopyIds)</c>，就能在同一次会话里
+        /// 先修后删，一次清干净。
+        /// </para>
+        /// </summary>
+        public List<string> RepairedCopyIds { get; } = new List<string>();
+
         /// <summary>Human-readable summary for the UI.</summary>
         public string Summary
         {

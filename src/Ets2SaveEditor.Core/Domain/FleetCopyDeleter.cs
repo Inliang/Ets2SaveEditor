@@ -98,7 +98,11 @@ namespace Ets2SaveEditor.Core.Domain
         /// Counts the copies that <see cref="DeleteCopies"/> would remove
         /// without changing anything.
         /// </summary>
-        public static CopyDeletionReport PreviewCopies(SiiDocument doc)
+        /// <param name="knownCopyIds">
+        /// 之前（例如修复车牌时）已经确认过的副本 id。修复车牌后这些副本不再满足
+        /// 「车牌差一个字符」的识别特征，靠这份名单才能在同一次会话里被删掉。
+        /// </param>
+        public static CopyDeletionReport PreviewCopies(SiiDocument doc, IEnumerable<string> knownCopyIds = null)
         {
             var report = new CopyDeletionReport();
             if (doc == null) return report;
@@ -114,6 +118,8 @@ namespace Ets2SaveEditor.Core.Domain
             var busy = CollectDriverAssignments(doc);
             trucks.RemoveAll(id => busy.Contains(id));
             trailers.RemoveAll(id => busy.Contains(id));
+
+            MergeKnownCopies(doc, player, knownCopyIds, trucks, trailers);
 
             report.TrucksDeleted = trucks.Count;
             report.TrailersDeleted = trailers.Count;
@@ -134,7 +140,10 @@ namespace Ets2SaveEditor.Core.Domain
         /// </summary>
         /// <param name="doc">Document to clean up.</param>
         /// <returns>What was removed.</returns>
-        public static CopyDeletionReport DeleteCopies(SiiDocument doc)
+        /// <param name="knownCopyIds">
+        /// 之前已经确认过的副本 id（见 <see cref="PreviewCopies"/>）。
+        /// </param>
+        public static CopyDeletionReport DeleteCopies(SiiDocument doc, IEnumerable<string> knownCopyIds = null)
         {
             var report = new CopyDeletionReport();
             if (doc == null) return report;
@@ -151,6 +160,8 @@ namespace Ets2SaveEditor.Core.Domain
                 doc, truckIds, new HashSet<string>(StringComparer.Ordinal), false);
             var trailers = FleetWrapperRepair.DetectCopyCandidates(
                 doc, trailerIds, new HashSet<string>(StringComparer.Ordinal), true);
+
+            MergeKnownCopies(doc, player, knownCopyIds, trucks, trailers);
 
             // 被司机占用的副本不删：driver_ai 的引用不能悬空。
             var busy = CollectDriverAssignments(doc);
@@ -298,6 +309,34 @@ namespace Ets2SaveEditor.Core.Domain
             }
 
             return removed;
+        }
+
+        /// <summary>
+        /// Adds the previously confirmed copy ids to the candidate lists.
+        /// <para>
+        /// 修复车牌之后，副本的车牌已经合法，不再与任何原车差一个字符，
+        /// 靠车牌特征就认不出来了；这份名单保证「先修复车牌、再删除副本」也能一次清干净。
+        /// </para>
+        /// </summary>
+        private static void MergeKnownCopies(
+            SiiDocument doc, SiiUnit player, IEnumerable<string> knownCopyIds,
+            List<string> trucks, List<string> trailers)
+        {
+            if (knownCopyIds == null) return;
+
+            var owned = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string id in ReferenceIds(player, "trucks")) owned.Add(id);
+            foreach (string id in ReferenceIds(player, "trailers")) owned.Add(id);
+
+            foreach (string id in knownCopyIds)
+            {
+                if (string.IsNullOrEmpty(id) || !owned.Contains(id)) continue;
+                if (doc.GetUnitById(id) == null) continue;
+
+                bool isTrailer = doc.GetUnitById(id).Type == "trailer";
+                List<string> target = isTrailer ? trailers : trucks;
+                if (!target.Contains(id)) target.Add(id);
+            }
         }
 
         /// <summary>Counts the affected copies that have no license plate at all.</summary>
