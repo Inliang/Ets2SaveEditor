@@ -170,6 +170,9 @@ namespace Ets2SaveEditor.ViewModels
                     ? "，并清理 " + preview.WrappersDeleted + " 个多余记录"
                     : string.Empty) +
                 "。\n\n" +
+                (preview.EmptyPlateCopies > 0
+                    ? "其中 " + preview.EmptyPlateCopies + " 辆没有车牌（非法状态，游戏会因此闪退），也会一并删除。\n"
+                    : string.Empty) +
                 "这些是旧版本工具复制出来的副本（原件保留），删除后不可撤销。\n" +
                 "建议先备份存档（或另存为一份）再执行删除。\n\n" +
                 "确认删除吗？";

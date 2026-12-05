@@ -29,6 +29,15 @@ namespace Ets2SaveEditor.Core.Domain
         /// </summary>
         public int AuxiliaryUnitsDeleted { get; internal set; }
 
+        /// <summary>
+        /// Number of the affected copies whose license plate is empty.
+        /// <para>
+        /// 玩家自有车的车牌从不为空，空牌只可能是工具把经销商库存车复制成了自有车
+        /// —— 这种车游戏一用就会崩，属于必须清理的非法状态。
+        /// </para>
+        /// </summary>
+        public int EmptyPlateCopies { get; internal set; }
+
         /// <summary>Human-readable summary for the UI.</summary>
         public string Summary
         {
@@ -52,6 +61,13 @@ namespace Ets2SaveEditor.Core.Domain
                     sb.Append("，并清理了 ");
                     sb.Append(extras.ToString(System.Globalization.CultureInfo.InvariantCulture));
                     sb.Append(" 个多余记录");
+                }
+
+                if (EmptyPlateCopies > 0)
+                {
+                    sb.Append("（其中 ");
+                    sb.Append(EmptyPlateCopies.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    sb.Append(" 辆没有车牌，属于游戏会崩溃的非法状态，也已删除）");
                 }
 
                 sb.Append("，车库与玩家清单已恢复一致。");
@@ -101,6 +117,7 @@ namespace Ets2SaveEditor.Core.Domain
 
             report.TrucksDeleted = trucks.Count;
             report.TrailersDeleted = trailers.Count;
+            report.EmptyPlateCopies = CountEmptyPlateCopies(doc, trucks, trailers);
 
             var copyIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (string id in trucks) copyIds.Add(id);
@@ -159,6 +176,7 @@ namespace Ets2SaveEditor.Core.Domain
                 ClearGarageSlot(doc, "vehicles", vehicleId);
                 doomedUnits.Add(vehicleId);
                 report.TrucksDeleted++;
+                if (string.IsNullOrEmpty(doc.GetUnitById(vehicleId)?.GetString("license_plate"))) report.EmptyPlateCopies++;
             }
 
             for (int i = trailerIds.Count - 1; i >= 0; i--)
@@ -180,6 +198,7 @@ namespace Ets2SaveEditor.Core.Domain
                 RemoveFromGarageList(doc, "trailers", trailerId);
                 doomedUnits.Add(trailerId);
                 report.TrailersDeleted++;
+                if (string.IsNullOrEmpty(doc.GetUnitById(trailerId)?.GetString("license_plate"))) report.EmptyPlateCopies++;
             }
 
             // 配件：只有被这些副本独占引用时才删除（先收集，删除副本后再判断）。
@@ -279,6 +298,28 @@ namespace Ets2SaveEditor.Core.Domain
             }
 
             return removed;
+        }
+
+        /// <summary>Counts the affected copies that have no license plate at all.</summary>
+        private static int CountEmptyPlateCopies(SiiDocument doc, List<string> trucks, List<string> trailers)
+        {
+            int count = 0;
+
+            foreach (string id in trucks)
+            {
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+                if (string.IsNullOrEmpty(unit.GetString("license_plate"))) count++;
+            }
+
+            foreach (string id in trailers)
+            {
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+                if (string.IsNullOrEmpty(unit.GetString("license_plate"))) count++;
+            }
+
+            return count;
         }
 
         /// <summary>Counts the wrappers and stale slots that would be cleaned up.</summary>

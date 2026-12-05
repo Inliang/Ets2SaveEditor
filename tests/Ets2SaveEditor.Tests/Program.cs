@@ -5848,7 +5848,7 @@ namespace Ets2SaveEditor.Tests
                 "garage : garage.g1 {\n" +
                 " vehicles: 5\n" +
                 " vehicles[0]: _nameless.1.0001.0001\n vehicles[1]: _nameless.1.0001.0002\n" +
-                " vehicles[2]: null\n vehicles[3]: null\n vehicles[4]: null\n" +
+                " vehicles[2]: _nameless.1.0001.0003\n vehicles[3]: null\n vehicles[4]: null\n" +
                 " drivers: 0\n" +
                 " trailers: 2\n trailers[0]: _nameless.1.0002.0001\n trailers[1]: _nameless.1.0002.0002\n" +
                 " status: 3\n profit_log: null\n productivity: 0\n}\n" +
@@ -5862,6 +5862,9 @@ namespace Ets2SaveEditor.Tests
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
                 "vehicle_accessory : _nameless.1.0003.0002 {\n" +
                 " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle : _nameless.1.0001.0003 {\n" +
+                " license_plate: \"\"\n license_plate_type: truck\n" +
+                " accessories: 2\n accessories[0]: _nameless.1.0003.0001\n accessories[1]: _nameless.1.0003.0005\n}\n" +
                 "vehicle_accessory : _nameless.1.0003.0005 {\n" +
                 " data_path: \"/def/vehicle/truck/shared.sii\"\n refund: 100\n}\n" +
                 "trailer : _nameless.1.0002.0001 {\n" +
@@ -5883,6 +5886,8 @@ namespace Ets2SaveEditor.Tests
                 "profit_log : _nameless.1.0005.0001 {\n" +
                 " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
                 "profit_log : _nameless.1.0005.0002 {\n" +
+                " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "profit_log : _nameless.1.0005.0003 {\n" +
                 " stats_data: 0\n acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
                 "trailer_utilization_log : _nameless.1.0006.0001 {\n" +
                 " entries: 0\n total_driven_distance_km: 0\n" +
@@ -5928,10 +5933,12 @@ namespace Ets2SaveEditor.Tests
                 " trailer: null\n stored_trailer_placements: 0\n stored_trailer_attached: false\n}\n" +
                 "driver_ai : driver.1 {\n assigned_truck: null\n assigned_trailer: null\n}\n" +
                 "player : _nameless.1.0007.0001 {\n" +
-                " trucks: 2\n" +
+                " trucks: 3\n" +
                 " trucks[0]: _nameless.1.0001.0001\n trucks[1]: _nameless.1.0001.0002\n" +
-                " truck_profit_logs: 2\n" +
+                " trucks[2]: _nameless.1.0001.0003\n" +
+                " truck_profit_logs: 3\n" +
                 " truck_profit_logs[0]: _nameless.1.0005.0001\n truck_profit_logs[1]: _nameless.1.0005.0002\n" +
+                " truck_profit_logs[2]: _nameless.1.0005.0003\n" +
                 " trailers: 2\n" +
                 " trailers[0]: _nameless.1.0002.0001\n trailers[1]: _nameless.1.0002.0002\n" +
                 " trailer_utilization_logs: 2\n" +
@@ -5964,12 +5971,14 @@ namespace Ets2SaveEditor.Tests
                 .Aggregate(string.Empty, (a, b) => a + "|" + b);
 
             var preview = FleetCopyDeleter.PreviewCopies(sf.Document);
-            Check(preview.TrucksDeleted == 1 && preview.TrailersDeleted == 1,
-                  "预览识别出 1 辆卡车副本与 1 辆挂车副本");
+            Check(preview.TrucksDeleted == 2 && preview.TrailersDeleted == 1 &&
+                  preview.EmptyPlateCopies == 1,
+                  "预览识别出 2 辆卡车副本（含 1 辆无牌副本）与 1 辆挂车副本");
 
             var report = FleetCopyDeleter.DeleteCopies(sf.Document);
-            Check(report.TrucksDeleted == 1 && report.TrailersDeleted == 1,
-                  "删除 1 辆卡车副本与 1 辆挂车副本");
+            Check(report.TrucksDeleted == 2 && report.TrailersDeleted == 1 &&
+                  report.EmptyPlateCopies == 1,
+                  "删除 2 辆卡车副本（含 1 辆无牌副本）与 1 辆挂车副本");
 
             var trucks = Ids(player, "trucks");
             var trailers = Ids(player, "trailers");
@@ -5987,8 +5996,10 @@ namespace Ets2SaveEditor.Tests
                   "只被副本使用的 trailer_def 已从 trailer_defs 注销");
 
             Check(sf.Document.GetUnitById("_nameless.1.0001.0002") == null &&
+                  sf.Document.GetUnitById("_nameless.1.0001.0003") == null &&
                   sf.Document.GetUnitById("_nameless.1.0002.0002") == null &&
                   sf.Document.GetUnitById("_nameless.1.0005.0002") == null &&
+                  sf.Document.GetUnitById("_nameless.1.0005.0003") == null &&
                   sf.Document.GetUnitById("_nameless.1.0006.0002") == null,
                   "副本车/挂车与它们专属的 profit_log / usage_log 已删除");
             Check(sf.Document.GetUnitById("_nameless.1.0003.0002") == null &&
@@ -6019,7 +6030,9 @@ namespace Ets2SaveEditor.Tests
                   "删除报告统计了清理掉的包装数量");
 
             var slots = garage.GetArrayItems("vehicles");
-            Check(slots.Count == 5 && string.IsNullOrEmpty(slots[1].AsReferenceId()),
+            Check(slots.Count == 5 &&
+                  string.IsNullOrEmpty(slots[1].AsReferenceId()) &&
+                  string.IsNullOrEmpty(slots[2].AsReferenceId()),
                   "车库车位槽位恢复为 null，长度不变");
             Check(garage.GetArrayItems("trailers").Count == 1,
                   "车库挂车数组移除副本项");
