@@ -224,7 +224,7 @@ namespace Ets2SaveEditor.ViewModels
                 CopyMessage = report.Summary + "保存后生效。";
                 if (report.RepairedCopyIds.Count > 0)
                 {
-                    CopyMessage += "接着点「删除副本」可把这些旧副本一并清掉。";
+                    CopyMessage += "如需清理这些旧副本，请先点「删除副本」再点「修复车牌」——顺序反了可能残留副本。";
                 }
                 Refresh();
             }
