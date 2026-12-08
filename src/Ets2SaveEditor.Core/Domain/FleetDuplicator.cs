@@ -238,13 +238,26 @@ namespace Ets2SaveEditor.Core.Domain
             return unit;
         }
 
-        /// <summary>Validates the garage wrapper and its underlying unit.</summary>
+        /// <summary>
+        /// Validates the garage wrapper and its underlying unit.
+        /// <para>
+        /// 最后一道防线（UI 可能绕过下拉框过滤）：只接受权威容量映射内的车库。
+        /// status=1 等未知车库在游戏里显示「车库不可用」，往里写车会导致迁移闪退。
+        /// 注意这里只拒绝「不可证明有车位」的目标，不修改车库 status 本身。
+        /// </para>
+        /// </summary>
         private static SiiUnit RequireTargetUnit(Garage target)
         {
             if (target == null) throw new ArgumentNullException(nameof(target));
             if (target.Unit == null || target.Unit.Type != Constants.GarageType)
             {
                 throw new ArgumentException("The target is not a garage unit.", nameof(target));
+            }
+            if (!target.IsUsable)
+            {
+                throw new InvalidOperationException("目标车库不可用（status=" +
+                    target.Status.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                    "），无法复制。请选择 status=2/3/6 的可用车库。");
             }
             return target.Unit;
         }
@@ -256,8 +269,28 @@ namespace Ets2SaveEditor.Core.Domain
         /// </summary>
         private static int FindFreeVehicleSlot(Garage garage)
         {
+            // 权威存档里 vehicles 与 drivers 是平行槽位数组；若 drivers 存在，
+            // 长度必须与 vehicles 一致，否则车库结构异常，拒绝写入。
+            // 简化的测试车库可能没有 drivers 数组（复制不涉及司机槽位），此时跳过。
             var slots = RequireArray(garage.Unit, "vehicles");
+            var driversAttribute = garage.Unit.GetAttribute("drivers");
+            if (driversAttribute != null)
+            {
+                var driverSlots = garage.Unit.GetArrayItems("drivers");
+                // drivers 长度为 0 表示简化车库（测试样本 / 未启用司机槽位），
+                // 不是结构损坏；只在确实有司机槽位却与车位不等长时拒绝。
+                if (driverSlots.Count > 0 && slots.Count != driverSlots.Count)
+                {
+                    throw new InvalidOperationException(
+                        "目标车库结构异常（车位与司机槽位数量不一致），无法复制。");
+                }
+            }
+
             int capacity = garage.VehicleCapacity;
+            if (capacity <= 0)
+            {
+                throw new InvalidOperationException("目标车库不可用，无法复制。");
+            }
             int limit = capacity < slots.Count ? capacity : slots.Count;
 
             for (int i = 0; i < limit; i++)

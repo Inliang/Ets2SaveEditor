@@ -119,6 +119,7 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetLedgerPrimary();
             failures += TestFleetLowConfidenceTier();
             failures += TestFleetLegalPlateNotDeleted();
+            failures += TestFleetGarageUsability();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -5121,6 +5122,7 @@ namespace Ets2SaveEditor.Tests
             Garage? truckTarget = null;
             foreach (var garage in sf.GetGarages())
             {
+                if (!garage.IsUsable) continue;
                 if (garage.VehicleCapacity <= garage.VehicleCount) continue;
 
                 foreach (string id in garage.Vehicles)
@@ -5156,6 +5158,7 @@ namespace Ets2SaveEditor.Tests
             }
             foreach (var garage in sf.GetGarages())
             {
+                if (!garage.IsUsable) continue;
                 int slots = garage.Unit.GetArrayItems("vehicles").Count;
                 if (garage.TrailerCount < slots)
                 {
@@ -7344,6 +7347,110 @@ namespace Ets2SaveEditor.Tests
             Check(opted.TrucksDeleted == 2 && remainingOpted.Count == 3 &&
                   !remainingOpted.Contains(a) && !remainingOpted.Contains(b),
                   "显式二次确认后才按低置信删除这两辆车");
+
+            return failures;
+        }
+
+        /// <summary>
+        /// P1 regression: the tool used to write copies into status=1 garages.
+        /// The game shows "garage unavailable" for them and crashes on迁移.
+        /// Only the authoritative capacity statuses {2:3, 3:5, 6:1} are usable.
+        /// Unknown statuses (e.g. 1) must report capacity 0 and be rejected —
+        /// we must NOT fall back to the stored array length (status=1 with a
+        /// length-5 array used to be misread as 5 usable slots).
+        /// </summary>
+        private static int TestFleetGarageUsability()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-garage] " + label);
+                if (!ok) failures++;
+            }
+
+            // 4 个车库：status=1（数组长度 5，不可用）、2、3、6。
+            // 每个车库有一个空车位和一辆源卡车（有车牌、配置合法）。
+            string garage(string name, int status, int slots)
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.Append("garage : garage." + name + " {\n");
+                sb.Append(" vehicles: " + slots + "\n");
+                sb.Append(" vehicles[0]: null\n");
+                for (int i = 1; i < slots; i++) sb.Append(" vehicles[" + i + "]: null\n");
+                sb.Append(" drivers: " + slots + "\n");
+                for (int i = 0; i < slots; i++) sb.Append(" drivers[" + i + "]: null\n");
+                sb.Append(" trailers: 0\n status: " + status + "\n");
+                sb.Append(" profit_log: null\n productivity: 0\n}\n");
+                return sb.ToString();
+            }
+
+            string sample =
+                "SiiNunit\n{\n" +
+                garage("s1", 1, 5) + garage("s2", 2, 3) +
+                garage("s3", 3, 5) + garage("s6", 6, 1) +
+                "vehicle : _nameless.9.0001.0001 {\n" +
+                " license_plate: \"DW 123AB|poland\"\n license_plate_type: truck\n" +
+                " accessories: 0\n}\n" +
+                "profit_log : _nameless.9.0003.0001 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
+                "player : _nameless.9.0002.0001 {\n" +
+                " trucks: 1\n trucks[0]: _nameless.9.0001.0001\n" +
+                " truck_profit_logs: 1\n truck_profit_logs[0]: _nameless.9.0003.0001\n" +
+                " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
+                " my_vehicles: 0\n drivers: 0\n}\n" +
+                "}\n";
+
+            string dir = CreateTempDir("fleet_garage_usability");
+
+            // --- VehicleCapacity / IsUsable ---
+            var doc0 = SiiParser.Parse(sample, BuiltInSiiSchema.Instance);
+            var g1 = new Garage(doc0.GetUnitById("garage.s1"));
+            var g2 = new Garage(doc0.GetUnitById("garage.s2"));
+            var g3 = new Garage(doc0.GetUnitById("garage.s3"));
+            var g6 = new Garage(doc0.GetUnitById("garage.s6"));
+
+            Check(g1.Status == 1 && g1.VehicleCapacity == 0 && !g1.IsUsable,
+                  "status=1 车库容量返回 0 且不可用（不回退数组长度 5）");
+            Check(g2.VehicleCapacity == 3 && g2.IsUsable, "status=2 车库 3 车位且可用");
+            Check(g3.VehicleCapacity == 5 && g3.IsUsable, "status=3 车库 5 车位且可用");
+            Check(g6.VehicleCapacity == 1 && g6.IsUsable, "status=6 车库 1 车位且可用");
+
+            // --- 与 VM 相同的目标过滤：status=1 不进 TargetGarages ---
+            var usable = new List<Garage>();
+            foreach (var g in Garage.AllFromDocument(doc0)) if (g.IsUsable) usable.Add(g);
+            Check(usable.Count == 3 && !usable.Exists(g => g.Id == "garage.s1"),
+                  "目标车库列表过滤后只剩 status=2/3/6，status=1 被排除");
+
+            // --- 复制硬校验：status=1 拒绝，status=2/3/6 成功 ---
+            string CopyOutcome(string garageId)
+            {
+                string path = Path.Combine(dir, "case_" + garageId + ".sii");
+                File.WriteAllText(path, sample);
+                var sf = new SaveFile();
+                sf.Load(path);
+                var d = sf.Document;
+                var src = new Vehicle(d.GetUnitById("_nameless.9.0001.0001"), d);
+                var target = new Garage(d.GetUnitById(garageId));
+                try
+                {
+                    FleetDuplicator.DuplicateVehicle(d, src, target);
+                    return "OK";
+                }
+                catch (Exception ex)
+                {
+                    return ex.Message;
+                }
+            }
+
+            string out1 = CopyOutcome("garage.s1");
+            Check(out1.Contains("目标车库不可用") && out1.Contains("无法复制"),
+                  "复制到 status=1 车库被拒绝并给出中文提示（" + out1 + "）");
+            foreach (var pair in new[] { "garage.s2", "garage.s3", "garage.s6" })
+            {
+                string outcome = CopyOutcome(pair);
+                Check(outcome == "OK", "复制到 " + pair + " 仍然成功");
+            }
 
             return failures;
         }

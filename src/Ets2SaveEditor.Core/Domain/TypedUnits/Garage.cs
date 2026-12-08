@@ -117,11 +117,32 @@ namespace Ets2SaveEditor.Core.Domain.TypedUnits
         public int VehicleCount => Vehicles.Count;
 
         /// <summary>
+        /// Whether the game actually offers parking slots in this garage.
+        /// <para>
+        /// 这是「工具是否可以往里写车」的判据，不是对车库本身有效性的断言：
+        /// 权威容量映射 {0:0, 2:3, 3:5, 6:1} 之外的 status（例如 1）我们无法
+        /// 证明它有几个可用车位，因此不往里复制。历史备份里 status=1 的车库
+        /// 装过车且能正常加载，1.62 下它的权威语义尚未证实 —— 所以这里既不
+        /// 改它的值，也不把它说成「无效」，只是不把它当作复制目标。
+        /// </para>
+        /// </summary>
+        public bool IsUsable
+        {
+            get
+            {
+                int status = Status;
+                return status == 2 || status == 3 || status == 6;
+            }
+        }
+
+        /// <summary>
         /// Number of vehicle slots the game actually enables for this garage.
         /// <para>
-        /// The community save editors agree on 0 = unusable, 2 = three slots,
-        /// 3 = five slots and 6 = one slot. Unknown statuses fall back to the
-        /// number of slots stored in the save.
+        /// Authoritative mapping: 0 = 0 slots, 2 = 3, 3 = 5, 6 = 1.
+        /// Unknown statuses return 0. We must NOT fall back to the stored
+        /// array length: a status=1 garage has a length-5 vehicles array and
+        /// used to be misread as five usable slots — that is exactly how the
+        /// tool wrote copies into a garage the game then refused to open.
         /// </para>
         /// </summary>
         public int VehicleCapacity
@@ -130,11 +151,10 @@ namespace Ets2SaveEditor.Core.Domain.TypedUnits
             {
                 switch (Status)
                 {
-                    case 0: return 0;
                     case 2: return 3;
                     case 3: return 5;
                     case 6: return 1;
-                    default: return _unit != null ? _unit.GetArrayItems("vehicles").Count : 0;
+                    default: return 0;
                 }
             }
         }

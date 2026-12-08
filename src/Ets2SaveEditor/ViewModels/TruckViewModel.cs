@@ -16,6 +16,12 @@ namespace Ets2SaveEditor.ViewModels
         [ObservableProperty] private Garage? _selectedTargetGarage;
         [ObservableProperty] private string _copyMessage = string.Empty;
 
+        /// <summary>
+        /// 目标车库下拉框的提示文案。存档里若没有权威容量映射内的车库
+        /// （status ∈ {2,3,6}），下拉框会为空，这里给出明确说明而不是空白。
+        /// </summary>
+        [ObservableProperty] private string _garageHint = string.Empty;
+
         private SaveFile? _sf;
 
         private readonly DialogService _dialogs = new DialogService();
@@ -47,8 +53,22 @@ namespace Ets2SaveEditor.ViewModels
         {
             string previousGarageId = SelectedTargetGarage != null ? SelectedTargetGarage.Id : string.Empty;
 
-            var garages = _sf != null ? _sf.GetGarages() : new List<Garage>();
+            // 只允许把车复制进权威容量映射内的车库（status ∈ {2,3,6}）。
+            // status=1 等未知车库在游戏里显示「车库不可用」，往里写车会导致迁移闪退；
+            // 这里直接不把它们放进目标下拉框。
+            var garages = new List<Garage>();
+            if (_sf != null)
+            {
+                foreach (var garage in _sf.GetGarages())
+                {
+                    if (garage.IsUsable) garages.Add(garage);
+                }
+            }
             TargetGarages = new ObservableCollection<Garage>(garages);
+
+            GarageHint = garages.Count == 0 && _sf != null
+                ? "当前存档没有可用的目标车库（只有 status=1 等非标准车库），无法复制。"
+                : string.Empty;
 
             SelectedTargetGarage = null;
             foreach (var garage in TargetGarages)

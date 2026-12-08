@@ -30,6 +30,8 @@
                             </DataTemplate>
                         </ComboBox.ItemTemplate>
                     </ComboBox>
+                    <TextBlock VerticalAlignment="Center" Margin="8,0,0,0" TextWrapping="Wrap"
+                               Foreground="{StaticResource MutedBrush}" Text="{Binding GarageHint}"/>
                     <Button Content="修复车牌" Margin="12,0,0,0" IsEnabled="{Binding CanRepair}"
                             Command="{Binding RepairPlatesCommand}"
                             ToolTip="修复旧版工具复制出来的副本车牌（被写坏的占位文本 / 空车牌）"/>
