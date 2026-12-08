@@ -107,27 +107,13 @@ namespace Ets2SaveEditor.ViewModels
             return ids;
         }
 
-        /// <summary>
-        /// 是否允许用「工具写的 profit_log」这条证据识别副本。
-        /// <para>
-        /// 工具侧清单已有记录时关掉它 —— 清单是主判据；这样即使游戏将来改用整数 0
-        /// 表示新车龄，也不会把原车当成副本删掉。清单为空时才回退到这条证据
-        /// （老存档没有清单，宁可漏删也不能误删）。
-        /// </para>
-        /// </summary>
-        private bool AllowLogFingerprint()
-        {
-            if (_sf == null) return false;
-            return CopyLedger.Default.KnownCopies(_sf.Path).Count == 0;
-        }
-
         /// <summary>刷新「删除副本」按钮的可用状态。</summary>
         private void UpdateDeleteAvailability()
         {
             bool available = false;
             if (_sf != null)
             {
-                var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds(), AllowLogFingerprint());
+                var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds());
                 available = preview.TrucksDeleted > 0 || preview.TrailersDeleted > 0;
             }
 
@@ -201,10 +187,11 @@ namespace Ets2SaveEditor.ViewModels
                 return;
             }
 
-            var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds(), AllowLogFingerprint());
-            if (preview.TrucksDeleted == 0 && preview.TrailersDeleted == 0)
+            var preview = FleetDuplicator.PreviewCopies(_sf.Document, KnownCopyIds());
+            int certainCount = preview.TrucksDeleted + preview.TrailersDeleted;
+            if (certainCount == 0)
             {
-                CopyMessage = "没有找到需要删除的副本。";
+                CopyMessage = "没有找到可以确认删除的副本。";
                 return;
             }
 
@@ -219,7 +206,21 @@ namespace Ets2SaveEditor.ViewModels
                     : string.Empty) +
                 "这些是旧版本工具复制出来的副本（原件保留），删除后不可撤销。\n" +
                 "建议先备份存档（或另存为一份）再执行删除。\n\n" +
-                "确认删除吗？";
+                "确认删除上述 " + certainCount + " 项吗？";
+
+            // 低置信命中逐项列出：可能是刚买还没跑单的原车，默认不删。
+            // 只有用户在下面单独确认后，才会额外删除这些项。
+            bool includeLowConfidence = false;
+            if (preview.LowConfidenceCopies.Count > 0)
+            {
+                message += "\n\n另有 " + preview.LowConfidenceCopies.Count +
+                           " 项低置信命中，可能是刚买还没跑单的原车，默认不删：\n";
+                foreach (string id in preview.LowConfidenceCopies)
+                {
+                    string plate = _sf.Document.GetUnitById(id)?.GetString("license_plate") ?? string.Empty;
+                    message += "  · " + (string.IsNullOrEmpty(plate) ? "无车牌 (" + id + ")" : plate) + "\n";
+                }
+            }
 
             if (!_dialogs.Confirm(message, "删除副本"))
             {
@@ -227,9 +228,19 @@ namespace Ets2SaveEditor.ViewModels
                 return;
             }
 
+            if (preview.LowConfidenceCopies.Count > 0)
+            {
+                string second =
+                    "低置信命中的 " + preview.LowConfidenceCopies.Count +
+                    " 项可能是刚买还没跑单的原车，删错了无法恢复。\n\n" +
+                    "是否额外删除这些低置信项？选「否」只删除已确认的 " + certainCount + " 项。";
+                includeLowConfidence = _dialogs.Confirm(second, "低置信副本二次确认");
+            }
+
             try
             {
-                var report = FleetDuplicator.DeleteCopies(_sf.Document, KnownCopyIds(), AllowLogFingerprint());
+                var report = FleetDuplicator.DeleteCopies(
+                    _sf.Document, KnownCopyIds(), includeLowConfidence);
                 CopyMessage = report.Summary;
                 _knownCopyIds.Clear();
                 if (_sf != null) CopyLedger.Default.Forget(_sf.Path, report.DeletedIds);

@@ -29,6 +29,15 @@ namespace Ets2SaveEditor.Core.Domain
         /// </summary>
         public int AuxiliaryUnitsDeleted { get; internal set; }
 
+        /// <summary>
+        /// Trucks that are only recognisable through the tool-written profit log.
+        /// <para>
+        /// 这类命中属于「低置信」：该证据与游戏语义相关（若游戏改用整数 0 表示新车龄，
+        /// 它会同时命中刚买的原车），所以默认**不自动删除**，只列出交给用户确认。
+        /// </para>
+        /// </summary>
+        public List<string> LowConfidenceCopies { get; } = new List<string>();
+
         /// <summary>Ids of the copies that were removed.</summary>
         public List<string> DeletedIds { get; } = new List<string>();
 
@@ -106,7 +115,7 @@ namespace Ets2SaveEditor.Core.Domain
         /// 「车牌差一个字符」的识别特征，靠这份名单才能在同一次会话里被删掉。
         /// </param>
         public static CopyDeletionReport PreviewCopies(
-            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool allowLogFingerprint = true)
+            SiiDocument doc, IEnumerable<string> knownCopyIds = null)
         {
             var report = new CopyDeletionReport();
             if (doc == null) return report;
@@ -114,10 +123,11 @@ namespace Ets2SaveEditor.Core.Domain
             var player = doc.GetFirstByType(Constants.PlayerType);
             if (player == null) return report;
 
-            // 只删「能被证明是副本」的单元：车牌形态之外的证据（空牌 / 工具写的
-            // profit_log / 克隆出来的 trailer_def）+ 工具侧清单。
-            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false, allowLogFingerprint);
-            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true, allowLogFingerprint);
+            // 只删「能被证明是副本」的单元：游戏从不产生的证据（空牌 / 坏车牌 /
+            // 克隆出来的 trailer_def）+ 工具侧清单。工具写的 profit_log 属于低置信，
+            // 不参与这里的计数，只列在 LowConfidenceCopies 里交给用户确认。
+            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false);
+            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true);
 
             var busy = CollectDriverAssignments(doc);
             trucks.RemoveAll(id => busy.Contains(id));
@@ -134,6 +144,15 @@ namespace Ets2SaveEditor.Core.Domain
             foreach (string id in trailers) copyIds.Add(id);
             report.WrappersDeleted = CountRemovableWrappers(doc, player, copyIds);
 
+            // 低置信命中：仅凭「工具写的 profit_log」认出来的卡车副本。
+            // 必须排除司机占用项，否则对话框里列出的 id 与实际删除集合不一致。
+            var lowConfidence = FleetCopyDetector.DetectLogFingerprintCopies(doc, player);
+            foreach (string id in lowConfidence)
+            {
+                if (busy.Contains(id)) continue;
+                if (!trucks.Contains(id)) report.LowConfidenceCopies.Add(id);
+            }
+
             return report;
         }
 
@@ -148,7 +167,7 @@ namespace Ets2SaveEditor.Core.Domain
         /// 之前已经确认过的副本 id（见 <see cref="PreviewCopies"/>）。
         /// </param>
         public static CopyDeletionReport DeleteCopies(
-            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool allowLogFingerprint = true)
+            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool includeLowConfidence = false)
         {
             var report = new CopyDeletionReport();
             if (doc == null) return report;
@@ -163,10 +182,19 @@ namespace Ets2SaveEditor.Core.Domain
 
             // 只删「能被证明是副本」的单元：车牌形态之外的证据（空牌 / 工具写的
             // profit_log / 克隆出来的 trailer_def）+ 工具侧清单。
-            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false, allowLogFingerprint);
-            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true, allowLogFingerprint);
+            var trucks = FleetCopyDetector.DetectProvableCopies(doc, player, false);
+            var trailers = FleetCopyDetector.DetectProvableCopies(doc, player, true);
 
             MergeKnownCopies(doc, player, knownCopyIds, trucks, trailers);
+
+            // 低置信命中默认不删；只有用户明确确认后才纳入。
+            if (includeLowConfidence)
+            {
+                foreach (string id in FleetCopyDetector.DetectLogFingerprintCopies(doc, player))
+                {
+                    if (!trucks.Contains(id)) trucks.Add(id);
+                }
+            }
 
             // 被司机占用的副本不删：driver_ai 的引用不能悬空。
             var busy = CollectDriverAssignments(doc);

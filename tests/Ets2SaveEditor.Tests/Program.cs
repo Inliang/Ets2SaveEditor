@@ -117,6 +117,7 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetDoesNotDeleteOriginals();
             failures += TestFleetPreviewAlwaysProvable();
             failures += TestFleetLedgerPrimary();
+            failures += TestFleetLowConfidenceTier();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -6035,14 +6036,15 @@ namespace Ets2SaveEditor.Tests
                 .Aggregate(string.Empty, (a, b) => a + "|" + b);
 
             var preview = FleetCopyDeleter.PreviewCopies(sf.Document);
-            Check(preview.TrucksDeleted == 2 && preview.TrailersDeleted == 1 &&
-                  preview.EmptyPlateCopies == 1,
-                  "预览识别出 2 辆卡车副本（含 1 辆无牌副本）与 1 辆挂车副本");
+            Check(preview.TrucksDeleted == 1 && preview.TrailersDeleted == 1 &&
+                  preview.EmptyPlateCopies == 1 && preview.LowConfidenceCopies.Count == 1,
+                  "预览：默认 1 辆空牌卡车副本 + 1 辆克隆 def 挂车副本，另有 1 辆 history_age:0 低置信");
 
-            var report = FleetCopyDeleter.DeleteCopies(sf.Document);
+            // 低置信项默认不删：只有显式确认才纳入删除。
+            var report = FleetCopyDeleter.DeleteCopies(sf.Document, null, true);
             Check(report.TrucksDeleted == 2 && report.TrailersDeleted == 1 &&
                   report.EmptyPlateCopies == 1,
-                  "删除 2 辆卡车副本（含 1 辆无牌副本）与 1 辆挂车副本");
+                  "显式确认后删除 2 辆卡车副本（含 1 辆无牌副本）与 1 辆挂车副本");
 
             var trucks = Ids(player, "trucks");
             var trailers = Ids(player, "trailers");
@@ -6573,12 +6575,17 @@ namespace Ets2SaveEditor.Tests
             var ledgerA = new CopyLedger(Path.Combine(dir, "ledger_a.json"));
 
             var previewA = FleetDuplicator.PreviewCopies(sfA.Document, ledgerA.KnownCopies(pathA));
-            Check(previewA.TrucksDeleted == 6 && previewA.TrailersDeleted == 10,
-                  "崩溃样本：先删后修 —— 预览出 6 车 + 10 挂副本");
+            Check(previewA.TrucksDeleted == 5 && previewA.TrailersDeleted == 10 &&
+                  previewA.LowConfidenceCopies.Count == 1,
+                  "崩溃样本：先删后修 —— 默认预览 5 车 + 10 挂可证明副本，另有 1 辆 history_age:0 低置信");
 
-            var deleteA = FleetDuplicator.DeleteCopies(sfA.Document, ledgerA.KnownCopies(pathA));
-            Check(deleteA.TrucksDeleted == 6 && deleteA.TrailersDeleted == 10,
-                  "崩溃样本：先删后修 —— 删掉 6 车 + 10 挂");
+            // 先删后修：默认只删可证明副本；低置信那辆显式确认后才删。
+            var defaultA = FleetDuplicator.DeleteCopies(sfA.Document, ledgerA.KnownCopies(pathA));
+            Check(defaultA.TrucksDeleted == 5 && defaultA.TrailersDeleted == 10,
+                  "崩溃样本：先删后修 —— 默认删掉 5 车 + 10 挂可证明副本");
+            var deleteA = FleetDuplicator.DeleteCopies(sfA.Document, ledgerA.KnownCopies(pathA), true);
+            Check(deleteA.TrucksDeleted == 1 && deleteA.TrailersDeleted == 0,
+                  "崩溃样本：先删后修 —— 显式确认后补删 1 辆 history_age:0 低置信车");
 
             var playerA = sfA.Document.GetFirstByType("player");
             Check(Ids(playerA, "trucks").Count == 17 && Ids(playerA, "trailers").Count == 7 &&
@@ -6879,6 +6886,10 @@ namespace Ets2SaveEditor.Tests
 
             if (string.IsNullOrEmpty(unit.GetString("license_plate"))) return true;
 
+            // 损坏车牌（坏标记或与同族模板不一致）同样是游戏绝不产生的独立证据；
+            // 删除判据用的正是这个判定，所以这里也必须认可它。
+            if (FleetWrapperRepair.DetectDamagedPlates(doc, player).Contains(id)) return true;
+
             bool isTrailer = unit.Type == "trailer";
             var vehicleIds = IdsOf(player, isTrailer ? "trailers" : "trucks");
             var logIds = IdsOf(player, isTrailer ? "trailer_utilization_logs" : "truck_profit_logs");
@@ -7059,6 +7070,124 @@ namespace Ets2SaveEditor.Tests
             var reportC = FleetDuplicator.DeleteCopies(sfC.Document, new List<string>(), false);
             Check(reportC.TrucksDeleted == 0 && Ids(sfC.Document.GetFirstByType("player"), "trucks").Count == 2,
                   "没有清单且不启用指纹时一辆都不删（宁可漏删，绝不误删）");
+
+            return failures;
+        }
+
+        /// <summary>
+        /// 低置信分级：游戏写出 history_age:0 的玩家原车（可能是刚买还没跑单）
+        /// 不得进入默认删除集合；删除预览数必须与默认实际删除数严格一致。
+        /// </summary>
+        private static int TestFleetLowConfidenceTier()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-tier] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            // 3 辆同配置卡车：0001 原车（history_age nil）、0002 游戏写出 0 的玩家
+            // 原车、0003 空牌副本（history_age 0）。
+            string sample =
+                "SiiNunit\n{\n" +
+                "garage : garage.g1 {\n" +
+                " vehicles: 3\n" +
+                " vehicles[0]: _nameless.4.0001.0001\n vehicles[1]: _nameless.4.0001.0002\n" +
+                " vehicles[2]: _nameless.4.0001.0003\n" +
+                " drivers: 0\n trailers: 0\n status: 3\n" +
+                " profit_log: null\n productivity: 0\n}\n" +
+                "vehicle : _nameless.4.0001.0001 {\n" +
+                " license_plate: \"TA 6366|poland\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.4.0002.0001\n}\n" +
+                "vehicle : _nameless.4.0001.0002 {\n" +
+                " license_plate: \"TA 6367|poland\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.4.0002.0002\n}\n" +
+                "vehicle : _nameless.4.0001.0003 {\n" +
+                " license_plate: \"\"\n license_plate_type: truck\n" +
+                " accessories: 1\n accessories[0]: _nameless.4.0002.0003\n}\n" +
+                "vehicle_accessory : _nameless.4.0002.0001 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.4.0002.0002 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "vehicle_accessory : _nameless.4.0002.0003 {\n" +
+                " data_path: \"/def/vehicle/truck/body.sii\"\n refund: 100\n}\n" +
+                "profit_log : _nameless.4.0003.0001 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n" +
+                "profit_log : _nameless.4.0003.0002 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "profit_log : _nameless.4.0003.0003 {\n stats_data: 0\n" +
+                " acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: 0\n}\n" +
+                "player : _nameless.4.0004.0001 {\n" +
+                " trucks: 3\n" +
+                " trucks[0]: _nameless.4.0001.0001\n trucks[1]: _nameless.4.0001.0002\n" +
+                " trucks[2]: _nameless.4.0001.0003\n" +
+                " truck_profit_logs: 3\n" +
+                " truck_profit_logs[0]: _nameless.4.0003.0001\n truck_profit_logs[1]: _nameless.4.0003.0002\n" +
+                " truck_profit_logs[2]: _nameless.4.0003.0003\n" +
+                " trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n" +
+                " my_vehicles: 0\n drivers: 0\n}\n" +
+                "}\n";
+
+            string dir = CreateTempDir("fleet_low_confidence_tier");
+            string path = Path.Combine(dir, "tier.sii");
+            File.WriteAllText(path, sample);
+
+            const string gameOriginal = "_nameless.4.0001.0002";
+            const string emptyPlateCopy = "_nameless.4.0001.0003";
+
+            // --- 分级判定 ---
+            var sf = new SaveFile();
+            sf.Load(path);
+            var doc = sf.Document;
+            var player = doc.GetFirstByType("player");
+
+            var provable = FleetCopyDetector.DetectProvableCopies(doc, player, false);
+            Check(!provable.Contains(gameOriginal),
+                  "游戏写 history_age:0 的玩家原车不算可证明副本");
+            Check(provable.Contains(emptyPlateCopy), "空牌副本仍算可证明副本");
+
+            var low = FleetCopyDetector.DetectLogFingerprintCopies(doc, player);
+            Check(low.Contains(gameOriginal), "该玩家原车进入低置信清单");
+            Check(!low.Contains(emptyPlateCopy), "空牌副本不重复进入低置信清单");
+
+            // --- 预览数 == 默认实际删除数 ---
+            var preview = FleetDuplicator.PreviewCopies(doc, new List<string>());
+            Check(preview.LowConfidenceCopies.Contains(gameOriginal),
+                  "低置信清单出现在删除预览结果里");
+            Check(preview.TrucksDeleted == 1 && preview.TrailersDeleted == 0,
+                  "预览只统计可证明副本");
+
+            var sfDefault = new SaveFile();
+            sfDefault.Load(path);
+            var defaultReport = FleetDuplicator.DeleteCopies(sfDefault.Document, new List<string>());
+            int previewCount = preview.TrucksDeleted + preview.TrailersDeleted;
+            int defaultCount = defaultReport.TrucksDeleted + defaultReport.TrailersDeleted;
+            Check(previewCount == defaultCount, "预览数 == 默认实际删除数");
+            Check(Ids(sfDefault.Document.GetFirstByType("player"), "trucks").Contains(gameOriginal),
+                  "默认删除不会碰游戏写 history_age:0 的玩家原车");
+
+            // --- 只有显式二次确认才删除低置信项 ---
+            var sfOptIn = new SaveFile();
+            sfOptIn.Load(path);
+            var opted = FleetDuplicator.DeleteCopies(sfOptIn.Document, new List<string>(), true);
+            var remaining = Ids(sfOptIn.Document.GetFirstByType("player"), "trucks");
+            Check(opted.TrucksDeleted == 2 && remaining.Count == 1 &&
+                  !remaining.Contains(gameOriginal),
+                  "显式启用低置信后才删除 history_age:0 的玩家原车");
 
             return failures;
         }

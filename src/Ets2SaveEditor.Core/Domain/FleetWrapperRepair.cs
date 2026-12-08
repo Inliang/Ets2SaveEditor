@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Globalization;
 using System.Text;
 using Ets2SaveEditor.Core.Common;
@@ -78,6 +79,77 @@ namespace Ets2SaveEditor.Core.Domain
     {
         /// <summary>Placeholder for the readable text inside a license plate.</summary>
         private const string TextPlaceholder = "{T}";
+
+        /// <summary>
+        /// The units whose license plate is provably damaged: no plate at all, or
+        /// a plate whose markup differs from the template the rest of its family
+        /// uses (the game writes one template per plate family).
+        /// <para>
+        /// 这条判定不依赖「车牌差一个字符」这类启发式，因此不会把玩家自己的车
+        /// 当成副本。它是修复与删除**共用**的唯一损坏车牌判据：修复路径据此
+        /// 重建车牌，删除路径（<see cref="FleetCopyDetector.DetectProvableCopies"/>）
+        /// 据此认定「游戏绝不可能产生」的副本，两者永远不会互相矛盾。
+        /// </para>
+        /// </summary>
+        public static List<string> DetectDamagedPlates(SiiDocument doc, SiiUnit player)
+        {
+            var result = new List<string>();
+            if (doc == null || player == null) return result;
+
+            var families = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+            foreach (string id in ReferenceIdsOf(player, "trucks").Concat(ReferenceIdsOf(player, "trailers")))
+            {
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate))
+                {
+                    result.Add(id);
+                    continue;
+                }
+
+                string key = PlateFamilyKey(plate);
+                if (!families.ContainsKey(key)) families[key] = new List<string>();
+                families[key].Add(plate);
+            }
+
+            foreach (string id in ReferenceIdsOf(player, "trucks").Concat(ReferenceIdsOf(player, "trailers")))
+            {
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate)) continue;
+
+                List<string> family;
+                if (!families.TryGetValue(PlateFamilyKey(plate), out family) || family.Count == 0) continue;
+
+                string canonical = MostFrequentMaskedTemplate(family);
+                if (string.IsNullOrEmpty(canonical)) continue;
+
+                int pipe = plate.IndexOf('|');
+                string body = pipe >= 0 ? plate.Substring(0, pipe) : plate;
+                if (MaskPlateBody(body) == canonical) continue;
+
+                result.Add(id);
+            }
+
+            return result;
+        }
+
+        /// <summary>Reads the unit ids of an array attribute.</summary>
+        private static List<string> ReferenceIdsOf(SiiUnit unit, string name)
+        {
+            var result = new List<string>();
+            foreach (var item in unit.GetArrayItems(name))
+            {
+                string id = item.AsReferenceId();
+                if (!string.IsNullOrEmpty(id)) result.Add(id);
+            }
+            return result;
+        }
 
         /// <summary>
         /// Finds the units in <paramref name="ids"/> that look like copies made
@@ -708,7 +780,13 @@ namespace Ets2SaveEditor.Core.Domain
                    "|" + tags.ToString(CultureInfo.InvariantCulture) + "|" + image;
         }
 
-        /// <summary>Returns the masked template that most plates of a family use.</summary>
+        /// <summary>
+        /// Returns the masked template that most plates of a family use.
+        /// <para>
+        /// 标签合法的模板优先：被改坏的模板（例如 &lt;/aligo&gt;）只含未知标签，
+        /// 即使它与完好模板出现次数一样多，也不能被选成「标准模板」。
+        /// </para>
+        /// </summary>
         private static string MostFrequentMaskedTemplate(List<string> plates)
         {
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -725,12 +803,15 @@ namespace Ets2SaveEditor.Core.Domain
             }
 
             string best = string.Empty;
-            int bestCount = 0;
+            int bestScore = -1;
             foreach (var pair in counts)
             {
-                if (pair.Value > bestCount)
+                int score = pair.Value;
+                if (!LicensePlateRules.HasOnlyAllowedTags(pair.Key)) score -= 1000000;
+
+                if (score > bestScore)
                 {
-                    bestCount = pair.Value;
+                    bestScore = score;
                     best = pair.Key;
                 }
             }

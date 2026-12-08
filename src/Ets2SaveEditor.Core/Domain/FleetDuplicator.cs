@@ -135,14 +135,16 @@ namespace Ets2SaveEditor.Core.Domain
         }
 
         /// <summary>
-        /// Repairs copies made by older versions of the tool: every copy that
-        /// has no <c>player_vehicles</c> wrapper gets one, and license plate
-        /// placeholders whose HTML markup was broken by the editor are rebuilt.
+        /// Repairs license plates that older versions of the tool damaged:
+        /// placeholders whose HTML markup was broken are rebuilt and empty
+        /// plates on owned vehicles are filled in.
         /// <para>
-        /// Only units that look like editor-made copies are repaired (same
-        /// configuration as another unit plus a one-character plate difference,
-        /// or an empty plate no game vehicle has). Ordinary vehicles are left
-        /// alone.
+        /// The candidate set is provable copies (empty plate / cloned trailer
+        /// definition) plus <see cref="FleetWrapperRepair.DetectDamagedPlates"/>
+        /// plus the low-confidence profit-log hits. All of them are remembered so
+        /// that a following "delete copies" still recognises them after their
+        /// plates have been repaired. Every judgement is based on a state the game
+        /// never produces, so ordinary vehicles are left alone.
         /// </para>
         /// </summary>
         /// <param name="doc">Document to repair.</param>
@@ -155,13 +157,25 @@ namespace Ets2SaveEditor.Core.Domain
             var player = doc.GetFirstByType(Constants.PlayerType);
             if (player == null) return report;
 
-            // 只修「能被证明是副本」的单元，避免动到玩家自己的车。
-            var truckCandidates = FleetCopyDetector.DetectProvableCopies(doc, player, false);
-            var trailerCandidates = FleetCopyDetector.DetectProvableCopies(doc, player, true);
-
+            // 修复候选 = 可证明副本 ∪ 损坏车牌：
+            //   - 可证明副本（空牌 / 克隆 def）要记入清单，供「先修后删」时使用；
+            //   - 损坏车牌（标记/模板被改坏）虽然不影响删除判据，但必须修好，
+            //     否则游戏解析车牌会失败。
+            // 两条判据都基于「游戏绝不产生」的状态，不会碰到玩家自己的车。
+            var damaged = FleetWrapperRepair.DetectDamagedPlates(doc, player);
             var candidates = new List<string>();
-            candidates.AddRange(truckCandidates);
-            candidates.AddRange(trailerCandidates);
+            candidates.AddRange(FleetCopyDetector.DetectProvableCopies(doc, player, false));
+            candidates.AddRange(FleetCopyDetector.DetectProvableCopies(doc, player, true));
+            foreach (string id in damaged)
+            {
+                if (!candidates.Contains(id)) candidates.Add(id);
+            }
+            // 低置信命中也要记入清单：它们车牌合法、不需要修，但如果不记下来，
+            // 「先修后删」时删除路径就认不出它们了。
+            foreach (string id in FleetCopyDetector.DetectLogFingerprintCopies(doc, player))
+            {
+                if (!candidates.Contains(id)) candidates.Add(id);
+            }
 
             report.LicensePlatesRepaired = FleetWrapperRepair.RepairLicensePlates(doc, candidates);
             report.EmptyPlatesFilled = FleetWrapperRepair.FillEmptyLicensePlates(doc, candidates);
@@ -193,18 +207,18 @@ namespace Ets2SaveEditor.Core.Domain
         /// <param name="doc">Document to clean up.</param>
         /// <returns>What was removed.</returns>
         public static CopyDeletionReport DeleteCopies(
-            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool allowLogFingerprint = true)
+            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool includeLowConfidence = false)
         {
-            return FleetCopyDeleter.DeleteCopies(doc, knownCopyIds, allowLogFingerprint);
+            return FleetCopyDeleter.DeleteCopies(doc, knownCopyIds, includeLowConfidence);
         }
 
         /// <summary>Counts the copies <see cref="DeleteCopies"/> would remove.</summary>
         /// <param name="doc">Document to inspect.</param>
         /// <returns>How many trucks and trailers would be removed.</returns>
         public static CopyDeletionReport PreviewCopies(
-            SiiDocument doc, IEnumerable<string> knownCopyIds = null, bool allowLogFingerprint = true)
+            SiiDocument doc, IEnumerable<string> knownCopyIds = null)
         {
-            return FleetCopyDeleter.PreviewCopies(doc, knownCopyIds, allowLogFingerprint);
+            return FleetCopyDeleter.PreviewCopies(doc, knownCopyIds);
         }
 
         /// <summary>Validates that the source unit really belongs to this document.</summary>
