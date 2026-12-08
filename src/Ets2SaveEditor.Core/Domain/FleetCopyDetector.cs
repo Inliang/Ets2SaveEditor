@@ -26,11 +26,14 @@ namespace Ets2SaveEditor.Core.Domain
     ///     not part of the player's fleet.
     ///   </description></item>
     ///   <item><description>
-    ///     <b>Broken license plate</b> — the game always writes well-formed markup
-    ///     from one template per plate family. A plate with malformed tags or a
-    ///     template unlike the rest of its family was rewritten by the editor.
-    ///     The very same judgement drives plate repair (<see cref="FleetWrapperRepair.DetectDamagedPlates"/>),
-    ///     so repair and delete can never disagree about which unit is a copy.
+    ///     <b>Objectively broken license plate</b> — the plate is empty or fails
+    ///     <see cref="LicensePlateRules.IsValidLicensePlate"/> (unknown tags,
+    ///     unbalanced pairs, a malformed country separator). The game never
+    ///     writes such a plate. Note that a plate which is <i>legal</i> but merely
+    ///     uses a different numeric attribute (e.g. <c>right=148</c> vs
+    ///     <c>right=149</c>) is <b>not</b> proof: two legal plates of the same
+    ///     family may legitimately differ. Such template mismatches are reported
+    ///     by <see cref="DetectTemplateMismatchCopies"/> as low confidence only.
     ///   </description></item>
     ///   <item><description>
     ///     <b>Cloned trailer definition</b> — old versions cloned the
@@ -41,9 +44,11 @@ namespace Ets2SaveEditor.Core.Domain
     ///   </description></item>
     /// </list>
     /// <para>
-    /// The tool-written profit log (<c>history_age == 0</c>) is deliberately
-    /// <b>not</b> part of this set: it is only a low-confidence signal, exposed by
-    /// <see cref="DetectLogFingerprintCopies"/> and never deleted by default.
+    /// Two weaker signals are deliberately <b>not</b> part of this set: the
+    /// tool-written profit log (<c>history_age == 0</c>, see
+    /// <see cref="DetectLogFingerprintCopies"/>) and a legal plate whose template
+    /// differs from the family majority (see <see cref="DetectTemplateMismatchCopies"/>).
+    /// Both are low confidence and are never deleted by default.
     /// </para>
     /// </summary>
     public static class FleetCopyDetector
@@ -62,20 +67,19 @@ namespace Ets2SaveEditor.Core.Domain
 
             var vehicleIds = ReferenceIds(player, isTrailer ? "trailers" : "trucks");
 
-            // ② 损坏车牌：游戏从不写出坏标记或与同族模板不一致的车牌。这条判据
-            //    与「修复车牌」完全共用，保证「修过的」和「要删的」是同一批车。
-            var damaged = new HashSet<string>(
-                FleetWrapperRepair.DetectDamagedPlates(doc, player), StringComparer.Ordinal);
-
             for (int i = 0; i < vehicleIds.Count; i++)
             {
                 string id = vehicleIds[i];
                 var unit = doc.GetUnitById(id);
                 if (unit == null) continue;
 
-                // ① 自有车的车牌从不为空：空牌必是工具复制出来的库存车副本。
-                // ② 车牌被改坏：同样是游戏绝不产生的状态（见 DetectDamagedPlates）。
-                if (string.IsNullOrEmpty(unit.GetString("license_plate")) || damaged.Contains(id))
+                string plate = unit.GetString("license_plate");
+
+                // ①② 只用「游戏绝不产生」的客观状态：空牌，或被游戏规则判定为
+                //     非法标记（未知标签 / 标签不配对 / '|' 异常）。
+                //     注意：车牌合法但模板与同族多数不同（right=148 vs 149）**不是**
+                //     硬证据 —— 两辆合法原车完全可能这样。那类命中走低置信清单。
+                if (string.IsNullOrEmpty(plate) || !LicensePlateRules.IsValidLicensePlate(plate))
                 {
                     result.Add(id);
                     continue;
@@ -122,6 +126,55 @@ namespace Ets2SaveEditor.Core.Domain
                 result.Add(id);
             }
 
+            return result;
+        }
+
+        /// <summary>
+        /// Vehicles whose plate is <b>legal</b> but whose markup template differs
+        /// from the majority template of its family — a <b>low confidence</b> set.
+        /// <para>
+        /// 与 <see cref="FleetWrapperRepair.DetectDamagedPlates"/> 共用同一套模板多数
+        /// 判据，但这里只收「车牌通过 <see cref="LicensePlateRules.IsValidLicensePlate"/>
+        /// 校验、不是空牌」的车：模板分组（国家+长度+标签数+图片 src）粒度不足，
+        /// right=148 vs right=149 这类合法差异也会被判为「模板不同」。这些车可能是
+        /// 玩家自己的车，因此<b>只进低置信清单、绝不默认删除</b>。
+        /// </para>
+        /// </summary>
+        public static List<string> DetectTemplateMismatchCopies(SiiDocument doc, SiiUnit player)
+        {
+            var result = new List<string>();
+            if (doc == null || player == null) return result;
+
+            var damaged = FleetWrapperRepair.DetectDamagedPlates(doc, player);
+            foreach (string id in damaged)
+            {
+                var unit = doc.GetUnitById(id);
+                if (unit == null) continue;
+
+                string plate = unit.GetString("license_plate");
+                if (string.IsNullOrEmpty(plate)) continue; // 空牌已是可证明副本
+                if (!LicensePlateRules.IsValidLicensePlate(plate)) continue; // 客观非法牌已是可证明副本
+
+                // 到这里：车牌合法，但模板与同族多数不同 —— 低置信。
+                result.Add(id);
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Every low-confidence hit: the union of the tool-written profit-log
+        /// fingerprint and the legal-but-template-mismatched plates. This is the
+        /// single entry point used by delete preview, delete and repair paths so
+        /// they all see the same list.
+        /// </summary>
+        public static List<string> DetectAllLowConfidenceCopies(SiiDocument doc, SiiUnit player)
+        {
+            var result = DetectLogFingerprintCopies(doc, player);
+            foreach (string id in DetectTemplateMismatchCopies(doc, player))
+            {
+                if (!result.Contains(id)) result.Add(id);
+            }
             return result;
         }
 

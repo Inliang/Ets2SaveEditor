@@ -81,14 +81,21 @@ namespace Ets2SaveEditor.Core.Domain
         private const string TextPlaceholder = "{T}";
 
         /// <summary>
-        /// The units whose license plate is provably damaged: no plate at all, or
-        /// a plate whose markup differs from the template the rest of its family
-        /// uses (the game writes one template per plate family).
+        /// Units whose plate needs <b>repair</b>: no plate at all, or a plate whose
+        /// markup differs from the template the rest of its family uses.
         /// <para>
-        /// 这条判定不依赖「车牌差一个字符」这类启发式，因此不会把玩家自己的车
-        /// 当成副本。它是修复与删除**共用**的唯一损坏车牌判据：修复路径据此
-        /// 重建车牌，删除路径（<see cref="FleetCopyDetector.DetectProvableCopies"/>）
-        /// 据此认定「游戏绝不可能产生」的副本，两者永远不会互相矛盾。
+        /// ⚠️ 这是<b>修复判据，不是删除判据</b>，不可当作「可证明副本」的硬证据：
+        /// 模板分组键（国家 + 长度 + 标签数 + 图片 src，见 <see cref="PlateFamilyKey"/>）
+        /// 粒度不足，因此「车牌完全合法、只是数字属性不同」（如 <c>right=148</c> vs
+        /// <c>right=149</c>）也会被判为「模板不一致」。按此删除会误删玩家原车。
+        /// </para>
+        /// <para>
+        /// 用途仅限：<see cref="RepairLicensePlates"/> / <see cref="FillEmptyLicensePlates"/>
+        /// 重建车牌（只改车牌文本，不动车辆），以及
+        /// <see cref="FleetCopyDetector.DetectTemplateMismatchCopies"/> 提取低置信清单
+        /// 供用户二次确认。真正的删除硬证据见
+        /// <see cref="FleetCopyDetector.DetectProvableCopies"/>：只看空牌、客观非法
+        /// 标记（<see cref="LicensePlateRules.IsValidLicensePlate"/>）与克隆 def。
         /// </para>
         /// </summary>
         public static List<string> DetectDamagedPlates(SiiDocument doc, SiiUnit player)

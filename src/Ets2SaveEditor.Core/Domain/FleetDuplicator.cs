@@ -171,8 +171,9 @@ namespace Ets2SaveEditor.Core.Domain
                 if (!candidates.Contains(id)) candidates.Add(id);
             }
             // 低置信命中也要记入清单：它们车牌合法、不需要修，但如果不记下来，
-            // 「先修后删」时删除路径就认不出它们了。
-            foreach (string id in FleetCopyDetector.DetectLogFingerprintCopies(doc, player))
+            // 「先修后删」时删除路径就认不出它们了。这里用统一的低置信入口，
+            // 与删除预览/删除看到的清单保持一致。
+            foreach (string id in FleetCopyDetector.DetectAllLowConfidenceCopies(doc, player))
             {
                 if (!candidates.Contains(id)) candidates.Add(id);
             }

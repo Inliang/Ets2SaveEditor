@@ -118,6 +118,7 @@ namespace Ets2SaveEditor.Tests
             failures += TestFleetPreviewAlwaysProvable();
             failures += TestFleetLedgerPrimary();
             failures += TestFleetLowConfidenceTier();
+            failures += TestFleetLegalPlateNotDeleted();
 
             Console.WriteLine(failures == 0 ? "ALL TESTS PASSED" : $"{failures} TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
@@ -6575,17 +6576,17 @@ namespace Ets2SaveEditor.Tests
             var ledgerA = new CopyLedger(Path.Combine(dir, "ledger_a.json"));
 
             var previewA = FleetDuplicator.PreviewCopies(sfA.Document, ledgerA.KnownCopies(pathA));
-            Check(previewA.TrucksDeleted == 5 && previewA.TrailersDeleted == 10 &&
-                  previewA.LowConfidenceCopies.Count == 1,
-                  "崩溃样本：先删后修 —— 默认预览 5 车 + 10 挂可证明副本，另有 1 辆 history_age:0 低置信");
+            Check(previewA.TrucksDeleted == 3 && previewA.TrailersDeleted == 10 &&
+                  previewA.LowConfidenceCopies.Count == 3,
+                  "崩溃样本：先删后修 —— 默认预览 3 车（客观坏牌）+ 10 挂可证明副本，另有 3 辆车低置信");
 
-            // 先删后修：默认只删可证明副本；低置信那辆显式确认后才删。
+            // 先删后修：默认只删可证明副本；低置信那几辆显式确认后才删。
             var defaultA = FleetDuplicator.DeleteCopies(sfA.Document, ledgerA.KnownCopies(pathA));
-            Check(defaultA.TrucksDeleted == 5 && defaultA.TrailersDeleted == 10,
-                  "崩溃样本：先删后修 —— 默认删掉 5 车 + 10 挂可证明副本");
+            Check(defaultA.TrucksDeleted == 3 && defaultA.TrailersDeleted == 10,
+                  "崩溃样本：先删后修 —— 默认只删 3 车（客观坏牌）+ 10 挂可证明副本");
             var deleteA = FleetDuplicator.DeleteCopies(sfA.Document, ledgerA.KnownCopies(pathA), true);
-            Check(deleteA.TrucksDeleted == 1 && deleteA.TrailersDeleted == 0,
-                  "崩溃样本：先删后修 —— 显式确认后补删 1 辆 history_age:0 低置信车");
+            Check(deleteA.TrucksDeleted == 3 && deleteA.TrailersDeleted == 0,
+                  "崩溃样本：先删后修 —— 显式确认后补删 3 辆低置信车（1 辆 history_age + 2 辆模板不一致）");
 
             var playerA = sfA.Document.GetFirstByType("player");
             Check(Ids(playerA, "trucks").Count == 17 && Ids(playerA, "trailers").Count == 7 &&
@@ -6802,6 +6803,8 @@ namespace Ets2SaveEditor.Tests
             int scannedEncrypted = 0;
             int skipped = 0;
             int offenders = 0;
+            int templateMismatchInProvable = 0;
+            int templateMismatchSeen = 0;
 
             foreach (string file in files)
             {
@@ -6837,13 +6840,35 @@ namespace Ets2SaveEditor.Tests
                     offenders++;
                     Console.WriteLine("[fleet-provable] offender: " + id + " in " + Path.GetFileName(file));
                 }
+
+                // P1 守卫：车牌合法、只是模板与同族多数不同的车，若进了可证明集合，
+                // 必须另有模板判据之外的独立证据（克隆 def / 客观坏牌 / 日志指纹）。
+                // 只因「模板不同」而被判为副本 = 误删原车，必须为零。
+                var provableSet = new HashSet<string>(hits, StringComparer.Ordinal);
+                foreach (string id in FleetCopyDetector.DetectTemplateMismatchCopies(sf.Document, player))
+                {
+                    templateMismatchSeen++;
+                    if (!provableSet.Contains(id)) continue;
+
+                    // HasIndependentEvidence 不含模板判据；为 true 说明有模板之外的独立证据。
+                    bool hasOtherEvidence = HasIndependentEvidence(sf.Document, player, id);
+                    if (!hasOtherEvidence)
+                    {
+                        templateMismatchInProvable++;
+                        Console.WriteLine("[fleet-provable] template-only copy leaked into provable: " +
+                                          id + " in " + Path.GetFileName(file));
+                    }
+                }
             }
 
             Console.WriteLine($"[fleet-provable] scanned={scanned} plaintext={scannedPlaintext} " +
-                              $"encrypted={scannedEncrypted} skipped={skipped} offenders={offenders}");
+                              $"encrypted={scannedEncrypted} skipped={skipped} offenders={offenders} " +
+                              $"templateMismatchSeen={templateMismatchSeen} leaked={templateMismatchInProvable}");
             Check(scanned > 0, "至少扫描到一份存档");
             Check(scannedPlaintext + scannedEncrypted == scanned, "扫描到的每一份存档都跑了取证");
             Check(offenders == 0, "所有删除预览命中项都能给出独立可证明的证据");
+            Check(templateMismatchInProvable == 0,
+                  "真实存档中没有一辆车仅凭「模板不同」混进可证明删除集合（有克隆 def 等独立证据的除外）");
 
             return failures;
         }
@@ -6875,20 +6900,24 @@ namespace Ets2SaveEditor.Tests
         }
 
         /// <summary>
-        /// Independent evidence check: the unit must have an empty plate, or a
-        /// tool-written profit log (history_age 0 plus an empty stats list plus a
-        /// same-configuration sibling), or a cloned trailer definition.
+        /// Independent evidence check: the unit must have an empty plate, an
+        /// objectively illegal plate (fails LicensePlateRules), a tool-written
+        /// profit log (history_age 0 + empty stats + same-config sibling), or a
+        /// cloned trailer definition.
+        /// <para>
+        /// 取证规则必须与删除判据相互独立：禁止调用 DetectDamagedPlates / 模板多数
+        /// 判据自证 —— 那会把「车牌合法但模板不同」的玩家原车误判为副本，测试就
+        /// 失去了守卫价值。只用游戏绝不产生的客观状态取证。
+        /// </para>
         /// </summary>
         private static bool HasIndependentEvidence(SiiDocument doc, SiiUnit player, string id)
         {
             var unit = doc.GetUnitById(id);
             if (unit == null) return false;
 
-            if (string.IsNullOrEmpty(unit.GetString("license_plate"))) return true;
-
-            // 损坏车牌（坏标记或与同族模板不一致）同样是游戏绝不产生的独立证据；
-            // 删除判据用的正是这个判定，所以这里也必须认可它。
-            if (FleetWrapperRepair.DetectDamagedPlates(doc, player).Contains(id)) return true;
+            string plate = unit.GetString("license_plate");
+            if (string.IsNullOrEmpty(plate)) return true;
+            if (!LicensePlateRules.IsValidLicensePlate(plate)) return true;
 
             bool isTrailer = unit.Type == "trailer";
             var vehicleIds = IdsOf(player, isTrailer ? "trailers" : "trucks");
@@ -7188,6 +7217,133 @@ namespace Ets2SaveEditor.Tests
             Check(opted.TrucksDeleted == 2 && remaining.Count == 1 &&
                   !remaining.Contains(gameOriginal),
                   "显式启用低置信后才删除 history_age:0 的玩家原车");
+
+            return failures;
+        }
+
+        /// <summary>
+        /// P1 regression: two perfectly legal plates that differ only in a numeric
+        /// tag attribute (right=148 vs right=149) and in configuration must never be
+        /// treated as provable copies. The template-majority heuristic groups by
+        /// country/length/tag-count/image-src, so it cannot see the attribute and
+        /// used to delete one of them by default.
+        /// </summary>
+        private static int TestFleetLegalPlateNotDeleted()
+        {
+            int failures = 0;
+
+            void Check(bool ok, string label)
+            {
+                Console.WriteLine((ok ? "OK   " : "FAIL ") + "[fleet-tier] " + label);
+                if (!ok) failures++;
+            }
+
+            List<string> Ids(SiiUnit? unit, string name)
+            {
+                var result = new List<string>();
+                if (unit == null) return result;
+                foreach (var item in unit.GetArrayItems(name))
+                {
+                    string id = item.AsReferenceId();
+                    if (!string.IsNullOrEmpty(id)) result.Add(id);
+                }
+                return result;
+            }
+
+            // 5 辆卡车：0001/0002/0003 用 right=148（多数模板），0004/0005 用
+            // right=149（合法但模板少数），所有车牌都能通过 IsValidLicensePlate，
+            // 且每辆配置不同（data_path 各异）、profit_log 为 nil（无日志指纹）。
+            string plate148 = "<align right=148>TA 6366</align>|poland";
+            string plate149a = "<align right=149>TA 6367</align>|poland";
+            string plate149b = "<align right=149>TA 6368</align>|poland";
+            var sb = new System.Text.StringBuilder();
+            sb.Append("SiiNunit\n{\n");
+            sb.Append("garage : garage.g1 {\n vehicles: 5\n");
+            sb.Append(" vehicles[0]: _nameless.5.0001.0001\n vehicles[1]: _nameless.5.0001.0002\n");
+            sb.Append(" vehicles[2]: _nameless.5.0001.0003\n vehicles[3]: _nameless.5.0001.0004\n");
+            sb.Append(" vehicles[4]: _nameless.5.0001.0005\n");
+            sb.Append(" drivers: 0\n trailers: 0\n status: 3\n profit_log: null\n productivity: 0\n}\n");
+
+            string[] plates = { plate148, plate148, plate148, plate149a, plate149b };
+            for (int i = 0; i < 5; i++)
+            {
+                string id = "_nameless.5.0001." + (i + 1).ToString("0000", System.Globalization.CultureInfo.InvariantCulture);
+                string acc = "_nameless.5.0002." + (i + 1).ToString("0000", System.Globalization.CultureInfo.InvariantCulture);
+                sb.Append("vehicle : " + id + " {\n");
+                sb.Append(" license_plate: \"" + plates[i] + "\"\n license_plate_type: truck\n");
+                sb.Append(" accessories: 1\n accessories[0]: " + acc + "\n}\n");
+            }
+            for (int i = 0; i < 5; i++)
+            {
+                string acc = "_nameless.5.0002." + (i + 1).ToString("0000", System.Globalization.CultureInfo.InvariantCulture);
+                sb.Append("vehicle_accessory : " + acc + " {\n");
+                sb.Append(" data_path: \"/def/vehicle/truck/body" + (i + 1) + ".sii\"\n refund: 100\n}\n");
+            }
+            for (int i = 0; i < 5; i++)
+            {
+                string log = "_nameless.5.0003." + (i + 1).ToString("0000", System.Globalization.CultureInfo.InvariantCulture);
+                sb.Append("profit_log : " + log + " {\n stats_data: 0\n");
+                sb.Append(" acc_distance_free: 0\n acc_distance_on_job: 0\n history_age: nil\n}\n");
+            }
+            sb.Append("player : _nameless.5.0004.0001 {\n trucks: 5\n");
+            for (int i = 0; i < 5; i++)
+            {
+                string id = "_nameless.5.0001." + (i + 1).ToString("0000", System.Globalization.CultureInfo.InvariantCulture);
+                sb.Append(" trucks[" + i + "]: " + id + "\n");
+            }
+            sb.Append(" truck_profit_logs: 5\n");
+            for (int i = 0; i < 5; i++)
+            {
+                string log = "_nameless.5.0003." + (i + 1).ToString("0000", System.Globalization.CultureInfo.InvariantCulture);
+                sb.Append(" truck_profit_logs[" + i + "]: " + log + "\n");
+            }
+            sb.Append(" trailers: 0\n trailer_utilization_logs: 0\n trailer_defs: 0\n");
+            sb.Append(" my_vehicles: 0\n drivers: 0\n}\n}\n");
+
+            const string a = "_nameless.5.0001.0004";
+            const string b = "_nameless.5.0001.0005";
+
+            string dir = CreateTempDir("fleet_legal_plate_guard");
+            string path = Path.Combine(dir, "legal.sii");
+            File.WriteAllText(path, sb.ToString());
+
+            var sf = new SaveFile();
+            sf.Load(path);
+            var doc = sf.Document;
+            var player = doc.GetFirstByType("player");
+
+            // 前提：两辆车的车牌确实合法，只是数字属性不同。
+            Check(LicensePlateRules.IsValidLicensePlate(doc.GetUnitById(a).GetString("license_plate")) &&
+                  LicensePlateRules.IsValidLicensePlate(doc.GetUnitById(b).GetString("license_plate")),
+                  "两辆争议车的车牌都通过游戏规则校验");
+
+            var provable = FleetCopyDetector.DetectProvableCopies(doc, player, false);
+            Check(provable.Count == 0 && !provable.Contains(a) && !provable.Contains(b),
+                  "合法车牌（仅 right 属性不同）不进可证明副本集合");
+
+            var mismatch = FleetCopyDetector.DetectTemplateMismatchCopies(doc, player);
+            Check(mismatch.Contains(a) && mismatch.Contains(b),
+                  "两辆合法但模板不同的车都进低置信清单");
+
+            var preview = FleetDuplicator.PreviewCopies(doc, new List<string>());
+            Check(preview.TrucksDeleted == 0 && preview.TrailersDeleted == 0 &&
+                  preview.LowConfidenceCopies.Contains(a) && preview.LowConfidenceCopies.Contains(b),
+                  "默认删除 0 辆，两辆车都出现在删除确认对话框的低置信清单里");
+
+            var sfDefault = new SaveFile();
+            sfDefault.Load(path);
+            var defaultReport = FleetDuplicator.DeleteCopies(sfDefault.Document, new List<string>());
+            var remainingDefault = Ids(sfDefault.Document.GetFirstByType("player"), "trucks");
+            Check(defaultReport.TrucksDeleted == 0 && remainingDefault.Count == 5,
+                  "默认删除一辆都不动（宁可漏删，不可误删原车）");
+
+            var sfOptIn = new SaveFile();
+            sfOptIn.Load(path);
+            var opted = FleetDuplicator.DeleteCopies(sfOptIn.Document, new List<string>(), true);
+            var remainingOpted = Ids(sfOptIn.Document.GetFirstByType("player"), "trucks");
+            Check(opted.TrucksDeleted == 2 && remainingOpted.Count == 3 &&
+                  !remainingOpted.Contains(a) && !remainingOpted.Contains(b),
+                  "显式二次确认后才按低置信删除这两辆车");
 
             return failures;
         }

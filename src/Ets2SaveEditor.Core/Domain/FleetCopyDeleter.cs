@@ -144,13 +144,15 @@ namespace Ets2SaveEditor.Core.Domain
             foreach (string id in trailers) copyIds.Add(id);
             report.WrappersDeleted = CountRemovableWrappers(doc, player, copyIds);
 
-            // 低置信命中：仅凭「工具写的 profit_log」认出来的卡车副本。
-            // 必须排除司机占用项，否则对话框里列出的 id 与实际删除集合不一致。
-            var lowConfidence = FleetCopyDetector.DetectLogFingerprintCopies(doc, player);
+            // 低置信命中：工具写的 profit_log 指纹 ∪ 车牌合法但模板与同族多数不同。
+            // 必须排除司机占用项、以及已经在可证明删除清单里的车/挂车，
+            // 否则对话框里列出的 id 与实际「额外」删除集合不一致。
+            var lowConfidence = FleetCopyDetector.DetectAllLowConfidenceCopies(doc, player);
             foreach (string id in lowConfidence)
             {
                 if (busy.Contains(id)) continue;
-                if (!trucks.Contains(id)) report.LowConfidenceCopies.Add(id);
+                if (trucks.Contains(id) || trailers.Contains(id)) continue;
+                report.LowConfidenceCopies.Add(id);
             }
 
             return report;
@@ -188,11 +190,15 @@ namespace Ets2SaveEditor.Core.Domain
             MergeKnownCopies(doc, player, knownCopyIds, trucks, trailers);
 
             // 低置信命中默认不删；只有用户明确确认后才纳入。
+            // 模板不一致判据同时覆盖卡车与挂车，必须按类型分流到各自的列表。
             if (includeLowConfidence)
             {
-                foreach (string id in FleetCopyDetector.DetectLogFingerprintCopies(doc, player))
+                foreach (string id in FleetCopyDetector.DetectAllLowConfidenceCopies(doc, player))
                 {
-                    if (!trucks.Contains(id)) trucks.Add(id);
+                    var unit = doc.GetUnitById(id);
+                    if (unit == null) continue;
+                    List<string> target = unit.Type == Constants.TrailerType ? trailers : trucks;
+                    if (!target.Contains(id)) target.Add(id);
                 }
             }
 
